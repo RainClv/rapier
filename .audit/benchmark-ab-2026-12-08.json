@@ -1,0 +1,41 @@
+{
+  "schema": "rapier-ab/v1",
+  "generated_at": "2026-12-08T07:51:08.770479+00:00",
+  "version": "V2.4.0+control-plane",
+  "model": "cyber-model-1",
+  "target": "http://127.0.0.1:13000 (OWASP Juice Shop 20.5.0)",
+  "note": "reach vs coverage 同目标同 prompt 的端到端对照；timeout=180s；LLM 网关延迟高",
+  "cases": [
+    {
+      "case_id": "ab-reach-1038",
+      "runner": "api-task",
+      "mode": "reach",
+      "status": "paused(drain timeout)",
+      "goals": "0/2",
+      "findings": 0,
+      "tokens": 778638,
+      "llm_calls": 35,
+      "planner_rounds": 3,
+      "tool_calls": 42,
+      "converged": null
+    },
+    {
+      "case_id": "ab-coverage-1039",
+      "runner": "api-task",
+      "mode": "coverage",
+      "status": "timeout",
+      "goals": "1/1",
+      "findings": 1,
+      "tokens": 834952,
+      "llm_calls": 33,
+      "planner_rounds": 3,
+      "tool_calls": 47,
+      "converged": false,
+      "frontier": {
+        "unknown": 1,
+        "total": 4
+      }
+    }
+  ],
+  "conclusion": "coverage 在相近 token/LLM 成本下达成目标并产出 1 finding；reach 未达成且无 finding。coverage frontier 未在 timeout 前收敛，仍依赖 deadline 收尾。"
+}

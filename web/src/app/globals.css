@@ -1,0 +1,647 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* Theme presets：赛博霓虹（青蓝，默认）与翡翠霓虹（青绿，DESIGN-SPEC #61DFB9）。
+   两套共用结构，仅主色家族不同；外观菜单可实时切换。 */
+@import "../styles/presets/cyber-neon.css";
+@import "../styles/presets/emerald-neon.css";
+@import "../styles/presets/amber-neon.css";
+@import "../styles/presets/violet-neon.css";
+@import "../styles/presets/steel-neon.css";
+@import "../styles/presets/contrast-neon.css";
+@import "../styles/auth.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  /* 语义色（状态/严重度/角色）。亮暗各一套取值，页面只写 text-tone-x，
+     不再手写 text-x-600 dark:text-x-400 双份——漏写 dark: 就是亮色下不可读的那批。 */
+  --color-tone-blue: var(--tone-blue);
+  --color-tone-green: var(--tone-green);
+  --color-tone-amber: var(--tone-amber);
+  --color-tone-red: var(--tone-red);
+  --color-tone-violet: var(--tone-violet);
+  --color-tone-slate: var(--tone-slate);
+  --color-tone-cyan: var(--tone-cyan);
+  --font-heading: var(--font-sans);
+  --font-sans: var(--font-sans);
+}
+
+/* Default theme styles (used when no data-theme-preset is set or when 'default' is selected).
+These serve as the fallback; there is no separate default.css file. */
+:root {
+  --radius: 0.625rem;
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+
+  /* fonts 由 next/font 的变量类注入到 body，故在 body 上解析（见下），
+     不要写在 :root——:root 拿不到 body 上的 --font-geist，整条会失效。 */
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+
+  /* 语义色：亮色一律取深档（对 card 底与自身 15% 染色底均 ≥ 4.5:1），暗色在 .dark 里换成亮档。 */
+  --tone-blue: oklch(0.48 0.2 258);
+  --tone-green: oklch(0.46 0.13 163);
+  --tone-amber: oklch(0.48 0.14 60);
+  --tone-red: oklch(0.49 0.22 27);
+  --tone-violet: oklch(0.48 0.25 293);
+  --tone-slate: oklch(0.44 0.04 257);
+  --tone-cyan: oklch(0.46 0.11 220);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+
+  /* 暗色下的语义色：提亮到 400 档，保证深底上 ≥ 4.5:1。 */
+  --tone-blue: oklch(0.72 0.16 255);
+  --tone-green: oklch(0.79 0.16 163);
+  --tone-amber: oklch(0.82 0.16 80);
+  --tone-red: oklch(0.71 0.18 22);
+  --tone-violet: oklch(0.73 0.17 293);
+  --tone-slate: oklch(0.72 0.04 257);
+  --tone-cyan: oklch(0.8 0.12 200);
+}
+
+@layer base {
+  /* 内容区边界：让 portal 到 body 的浮层（底部抽屉等）与内容区对齐。
+     --sidebar-width 只挂在 sidebar-wrapper 上，portal 浮层继承不到，
+     所以用 :has() 从 body 侧派生可全局继承的 --content-left / --content-right。
+     侧栏宽度取 layout 覆盖值 calc(--spacing*64)=16rem，内容区 padding 为 p-4 / md:p-6。 */
+  :root {
+    --content-left: 1rem;
+    --content-right: 1rem;
+  }
+  @media (min-width: 48rem) {
+    :root {
+      /* 展开态：与 (main)/layout 的 --sidebar-width: --spacing*58 保持一致。
+         原先写 64（16rem=256px），实际侧栏 232px，导致 portal 到底部的抽屉左偏 24px；
+         variant=floating 时侧栏外侧还有 p-2(8px)，再加 8px 才对齐内容区左缘。 */
+      --content-left: calc(var(--spacing) * 58 + 0.5rem + 1.5rem);
+      --content-right: 1.5rem;
+    }
+    /* offcanvas 折叠：侧栏整体滑出视口，只剩内容区 padding */
+    body:has([data-slot="sidebar"][data-collapsible="offcanvas"]) {
+      --content-left: 1.5rem;
+    }
+    /* icon 折叠：只剩 3rem 图标条（+ floating 的 8px 外边距） */
+    body:has([data-slot="sidebar"][data-collapsible="icon"]) {
+      --content-left: calc(var(--spacing) * 12 + 0.5rem + 1.5rem);
+    }
+    /* 手机：侧栏是 Sheet，内容区左右都是普通 padding（1rem） */
+  }
+
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    /* next/font 的变量类挂在 body 上，自定义属性必须在同一元素解析。 */
+    --font-sans: var(--font-geist);
+    --font-mono: var(--font-geist-mono);
+    font-family: var(--font-sans), system-ui, sans-serif;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+
+@layer utilities {
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-2xs {
+    box-shadow: var(--shadow-2xs);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-xs {
+    box-shadow: var(--shadow-xs);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-sm {
+    box-shadow: var(--shadow-sm);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow {
+    box-shadow: var(--shadow);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-md {
+    box-shadow: var(--shadow-md);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-lg {
+    box-shadow: var(--shadow-lg);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-xl {
+    box-shadow: var(--shadow-xl);
+  }
+
+  [data-theme-preset]:not([data-theme-preset="default"]) .shadow-2xl {
+    box-shadow: var(--shadow-2xl);
+  }
+}
+
+html {
+  overscroll-behavior: none;
+}
+
+.disable-transitions * {
+  transition: none !important;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   登录后主界面 · 顶栏赛博质感（仅作用于 app-topbar，不碰登录页）
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/* 顶栏底部霓虹扫描线：一条极细的主色渐变，中心略亮 */
+.app-topbar {
+  position: relative;
+  border-bottom-color: color-mix(in oklch, var(--primary) 26%, transparent);
+}
+.app-topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklch, var(--primary) 55%, transparent) 22%,
+    color-mix(in oklch, var(--primary) 70%, transparent) 50%,
+    color-mix(in oklch, var(--primary) 55%, transparent) 78%,
+    transparent 100%
+  );
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+/* 顶栏默认实心图标按钮（主题切换 / 布局设置）→ 赛博玻璃质感：
+   半透明主色底 + 发光描边 + 悬停高亮，替代突兀的纯色方块 */
+.app-topbar button[data-variant="default"][data-size="icon"] {
+  border-color: color-mix(in oklch, var(--primary) 42%, transparent);
+  background: color-mix(in oklch, var(--primary) 14%, transparent);
+  color: var(--primary);
+  box-shadow:
+    0 0 0 1px color-mix(in oklch, var(--primary) 8%, transparent) inset,
+    0 0 12px -4px color-mix(in oklch, var(--primary) 45%, transparent);
+  transition: all 0.2s ease;
+}
+.app-topbar button[data-variant="default"][data-size="icon"]:hover {
+  background: color-mix(in oklch, var(--primary) 26%, transparent);
+  border-color: color-mix(in oklch, var(--primary) 70%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in oklch, var(--primary) 18%, transparent) inset,
+    0 0 18px -3px color-mix(in oklch, var(--primary) 70%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-topbar button[data-variant="default"][data-size="icon"] {
+    transition: none;
+  }
+}
+
+/* ===== 侧栏图标规格 =====
+   lucide 的 stroke-width 2 是按 24px 画布设计的；侧栏图标只有 16px，
+   等比缩小后笔画视觉重量过大——与 14px 文字几乎同重，图标和文字互相抢注意力，
+   细线图标（终端 >_、信号 ((•))、网络分支）在 2px 下弧线还会糊在一起。
+   收到 1.75 后笔画约 1.17px，线更干净。 */
+[data-sidebar="sidebar"] [data-sidebar="menu-button"] svg,
+[data-sidebar="sidebar"] [data-sidebar="menu-sub-button"] svg,
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-sidebar="group-label"]
+  svg {
+  stroke-width: 1.75;
+}
+
+/* 品牌行 logo：画在深色承托块（bg-black/70）里。SidebarMenuButton 的 [&_svg]:size-4
+   会把它压成 16px，这里显式放大回 22px。描边色由 RapierLogo 的 tone="onDark" 固定为高对比亮色。 */
+.brand-logo svg {
+  width: 22px !important;
+  height: 22px !important;
+}
+
+/* 图标与文字间距 8 → 10px：240px 宽、14px 文字下 8px 偏挤，图标贴着字。 */
+[data-sidebar="sidebar"] [data-sidebar="menu-button"] {
+  gap: 0.625rem;
+}
+
+/* 折叠成 3rem 图标轨后，16px 图标在 48px 轨道里偏小、显得空洞，补到 18px。 */
+[data-slot="sidebar"][data-collapsible="icon"] [data-sidebar="menu-button"] svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+/* ===== 侧栏图标态：组间断点 =====
+   折叠成 3rem 图标条后，20+ 个图标连成一列无法分辨分组，用细分隔线切段。 */
+[data-slot="sidebar"][data-collapsible="icon"] [data-sidebar="group"]:not(:first-of-type) {
+  margin-top: 0.375rem;
+  padding-top: 0.375rem;
+  border-top: 1px solid color-mix(in oklch, var(--sidebar-border) 55%, transparent);
+}
+
+/* ===== 侧边栏霓虹精致化（两套 preset 共用） ===== */
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-sidebar="sidebar"] {
+  /* 跟随主色：赛博霓虹取青蓝、翡翠霓虹取青绿，切预设时侧栏指示条自动换色。 */
+  --sb-neon: var(--primary);
+}
+
+/* 品牌区：底部分隔线 + logo 发光 + 标题字距微光 */
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-sidebar="header"] {
+  border-bottom: 1px solid color-mix(in oklch, var(--sb-neon) 16%, transparent);
+}
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-sidebar="header"]
+  img {
+  filter: drop-shadow(0 0 7px color-mix(in oklch, var(--sb-neon) 55%, transparent));
+}
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-sidebar="header"]
+  [data-sidebar="menu-button"]
+  > span {
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-shadow: 0 0 12px color-mix(in oklch, var(--sb-neon) 35%, transparent);
+}
+
+/* 分组标题：左侧青色短竖条 + 字距 */
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-sidebar="group-label"] {
+  letter-spacing: 0.1em;
+}
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-sidebar="group-label"]::before {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 0.7em;
+  margin-right: 0.5em;
+  border-radius: 2px;
+  background: var(--sb-neon);
+  box-shadow: 0 0 6px color-mix(in oklch, var(--sb-neon) 70%, transparent);
+}
+
+/* 选中项：左侧青色霓虹指示条 */
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-sidebar="menu-button"][data-active="true"] {
+  position: relative;
+}
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-sidebar="menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 3px;
+  height: 58%;
+  transform: translateY(-50%);
+  border-radius: 0 3px 3px 0;
+  background: var(--sb-neon);
+  box-shadow: 0 0 9px color-mix(in oklch, var(--sb-neon) 85%, transparent);
+}
+
+/* 底部账户区：顶部细分隔线 */
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-sidebar="footer"] {
+  border-top: 1px solid color-mix(in oklch, var(--sb-neon) 16%, transparent);
+}
+
+/* ===== 主内容区卡片霓虹质感（两套 preset 共用，全站 Card 生效） ===== */
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-slot="card"] {
+  position: relative;
+  background-image: linear-gradient(180deg, color-mix(in oklch, var(--primary) 4%, transparent), transparent 42%);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklch, var(--primary) 12%, transparent),
+    0 12px 30px -22px color-mix(in oklch, var(--primary) 45%, transparent);
+  transition: box-shadow 0.25s ease;
+}
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-slot="card"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in oklch, var(--primary) 45%, transparent), transparent);
+  opacity: 0.7;
+  pointer-events: none;
+}
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-slot="card"]:hover {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklch, var(--primary) 24%, transparent),
+    0 16px 36px -20px color-mix(in oklch, var(--primary) 55%, transparent);
+}
+
+/* 统计大数字：轻微霓虹辉光 */
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-slot="card-header"]
+  .text-2xl,
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  [data-slot="card-header"]
+  .text-3xl {
+  text-shadow: 0 0 18px color-mix(in oklch, var(--primary) 40%, transparent);
+}
+
+/* 空状态：赛博虚线框 + 菱形标记 */
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  .cyber-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 5.5rem;
+  border: 1px dashed color-mix(in oklch, var(--primary) 26%, transparent);
+  border-radius: 0.5rem;
+  background: radial-gradient(
+    ellipse at 50% 130%,
+    color-mix(in oklch, var(--primary) 8%, transparent),
+    transparent 70%
+  );
+  letter-spacing: 0.08em;
+}
+:root:is(
+    [data-theme-preset="cyber-neon"],
+    [data-theme-preset="emerald-neon"],
+    [data-theme-preset="amber-neon"],
+    [data-theme-preset="violet-neon"],
+    [data-theme-preset="steel-neon"],
+    [data-theme-preset="contrast-neon"]
+  )
+  .cyber-empty::before {
+  content: "◇";
+  font-size: 1.05rem;
+  line-height: 1;
+  color: color-mix(in oklch, var(--primary) 72%, transparent);
+  text-shadow: 0 0 10px color-mix(in oklch, var(--primary) 60%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:is(
+      [data-theme-preset="cyber-neon"],
+      [data-theme-preset="emerald-neon"],
+      [data-theme-preset="amber-neon"],
+      [data-theme-preset="violet-neon"],
+      [data-theme-preset="steel-neon"],
+      [data-theme-preset="contrast-neon"]
+    )
+    [data-slot="card"] {
+    transition: none;
+  }
+}
+
+[data-print-root] {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: Letter;
+    margin: 0;
+  }
+
+  html,
+  body {
+    width: 8.5in !important;
+    height: 11in !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+  }
+
+  body > *:not([data-print-root]) {
+    display: none !important;
+  }
+
+  [data-print-root] {
+    display: block !important;
+    width: 8.5in !important;
+    height: 11in !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+    background: white !important;
+  }
+
+  [data-print-root] [data-print-paper] {
+    width: 8.5in !important;
+    height: 11in !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+  }
+
+  [data-print-root] [data-print-paper],
+  [data-print-root] [data-print-paper] * {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}

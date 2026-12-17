@@ -1,0 +1,121 @@
+/*
+label: 赛博霓虹
+value: cyber-neon
+*/
+/* 赛博霓虹：深空底 + 青色主色 + 品红辅色 + 发光描边。青蓝霓虹风格。 */
+
+:root[data-theme-preset="cyber-neon"] {
+  --radius: 0.4rem;
+  /* RAPIER logo — cyber identity: cyan→blue→violet */
+  --logo-blade-light: #22e3ff;
+  --logo-blade-mid: #4d8bff;
+  --logo-blade-deep: #b14dff;
+  --logo-pommel: #ff2d95;
+  --logo-word: #0b2a3a;
+  --card: oklch(0.97 0.015 220);
+  --card-foreground: oklch(0.22 0.04 250);
+  --popover: oklch(0.98 0.012 220);
+  --popover-foreground: oklch(0.22 0.04 250);
+  /* 主色取 0.5 而非 0.62：0.62 时白字按钮 3.26:1、卡底正文 3.0:1，都不达标；
+     0.5 时白字 5.2:1、作正文 4.85:1，色相不变只是压深。 */
+  --primary: oklch(0.5 0.18 233);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.93 0.04 320);
+  --secondary-foreground: oklch(0.28 0.1 320);
+  --muted: oklch(0.94 0.02 230);
+  --muted-foreground: oklch(0.45 0.05 250);
+  /* accent 是 hover/选中底色，不是强调色：原来给的是鲜艳品红(0.7 0.2 330)，
+     导致对话/流量的选中行整块品红、与青蓝主色形成双主色。改成主色同族浅青。 */
+  --accent: oklch(0.93 0.045 205);
+  --accent-foreground: oklch(0.36 0.13 212);
+  --destructive: oklch(0.53 0.24 25);
+  --border: oklch(0.78 0.06 230);
+  --input: oklch(0.78 0.06 230);
+  --ring: oklch(0.5 0.18 233);
+  --chart-1: oklch(0.62 0.19 230);
+  --chart-2: oklch(0.7 0.2 330);
+  --chart-3: oklch(0.72 0.17 175);
+  --chart-4: oklch(0.68 0.2 255);
+  --chart-5: oklch(0.75 0.16 95);
+  --sidebar: oklch(0.95 0.02 230);
+  --sidebar-foreground: oklch(0.25 0.05 250);
+  --sidebar-primary: oklch(0.5 0.18 233);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.93 0.045 205);
+  --sidebar-accent-foreground: oklch(0.36 0.13 212);
+  --sidebar-border: oklch(0.8 0.06 230);
+  --sidebar-ring: oklch(0.5 0.18 233);
+  --background: oklch(0.99 0.005 220);
+  --foreground: oklch(0.22 0.04 250);
+  --shadow-2xs: 0 0 0 1px oklch(0.62 0.19 230 / 0.2);
+  --shadow-xs: 0 0 6px oklch(0.62 0.19 230 / 0.18);
+  --shadow-sm: 0 0 10px oklch(0.62 0.19 230 / 0.2), 0 0 2px oklch(0.62 0.19 230 / 0.25);
+  --shadow: 0 0 14px oklch(0.62 0.19 230 / 0.22), 0 0 3px oklch(0.62 0.19 230 / 0.3);
+  --shadow-md: 0 0 20px oklch(0.62 0.19 230 / 0.24), 0 0 5px oklch(0.62 0.19 230 / 0.3);
+  --shadow-lg: 0 0 28px oklch(0.62 0.19 230 / 0.26), 0 0 8px oklch(0.62 0.19 230 / 0.32);
+  --shadow-xl: 0 0 40px oklch(0.62 0.19 230 / 0.3), 0 0 12px oklch(0.62 0.19 230 / 0.35);
+  --shadow-2xl: 0 0 56px oklch(0.62 0.19 230 / 0.34), 0 0 18px oklch(0.62 0.19 230 / 0.4);
+}
+
+.dark:root[data-theme-preset="cyber-neon"] {
+  /* RAPIER logo — cyber identity: bright on deep space */
+  --logo-blade-light: #7df0ff;
+  --logo-blade-mid: #4d8bff;
+  --logo-blade-deep: #b14dff;
+  --logo-pommel: #ff2d95;
+  --logo-word: #e8f0f3;
+  --background: oklch(0.14 0.02 250);
+  --foreground: oklch(0.92 0.03 220);
+  --card: oklch(0.19 0.03 250);
+  --card-foreground: oklch(0.92 0.03 220);
+  --popover: oklch(0.19 0.03 250);
+  --popover-foreground: oklch(0.92 0.03 220);
+  --primary: oklch(0.85 0.16 200);
+  --primary-foreground: oklch(0.16 0.03 250);
+  --secondary: oklch(0.26 0.06 320);
+  --secondary-foreground: oklch(0.95 0.03 320);
+  --muted: oklch(0.24 0.035 250);
+  --muted-foreground: oklch(0.68 0.04 220);
+  --accent: oklch(0.26 0.06 220);
+  --accent-foreground: oklch(0.87 0.13 195);
+  --destructive: oklch(0.68 0.22 25);
+  --border: oklch(0.42 0.08 230 / 0.55);
+  --input: oklch(0.42 0.08 230 / 0.55);
+  --ring: oklch(0.85 0.16 200);
+  --chart-1: oklch(0.85 0.16 200);
+  --chart-2: oklch(0.78 0.17 330);
+  --chart-3: oklch(0.8 0.15 175);
+  --chart-4: oklch(0.75 0.17 255);
+  --chart-5: oklch(0.82 0.14 95);
+  --sidebar: oklch(0.16 0.025 250);
+  --sidebar-foreground: oklch(0.92 0.03 220);
+  --sidebar-primary: oklch(0.85 0.16 200);
+  --sidebar-primary-foreground: oklch(0.16 0.03 250);
+  --sidebar-accent: oklch(0.24 0.065 205);
+  --sidebar-accent-foreground: oklch(0.87 0.13 195);
+  --sidebar-border: oklch(0.42 0.08 230 / 0.5);
+  --sidebar-ring: oklch(0.85 0.16 200);
+  --shadow-2xs: 0 0 0 1px oklch(0.85 0.16 200 / 0.18);
+  --shadow-xs: 0 0 6px oklch(0.85 0.16 200 / 0.2);
+  --shadow-sm: 0 0 10px oklch(0.85 0.16 200 / 0.22), 0 0 2px oklch(0.85 0.16 200 / 0.3);
+  --shadow: 0 0 14px oklch(0.85 0.16 200 / 0.25), 0 0 3px oklch(0.85 0.16 200 / 0.35);
+  --shadow-md: 0 0 20px oklch(0.85 0.16 200 / 0.28), 0 0 5px oklch(0.85 0.16 200 / 0.38);
+  --shadow-lg: 0 0 28px oklch(0.85 0.16 200 / 0.3), 0 0 8px oklch(0.85 0.16 200 / 0.4);
+  --shadow-xl: 0 0 40px oklch(0.85 0.16 200 / 0.34), 0 0 12px oklch(0.85 0.16 200 / 0.45);
+  --shadow-2xl: 0 0 56px oklch(0.85 0.16 200 / 0.38), 0 0 18px oklch(0.85 0.16 200 / 0.5);
+}
+
+/* 赛博氛围：细网格背景 + 霓虹高亮边框，仅在本 preset 下生效 */
+:root[data-theme-preset="cyber-neon"] body {
+  background-image:
+    linear-gradient(oklch(0.62 0.19 230 / 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, oklch(0.62 0.19 230 / 0.035) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+.dark:root[data-theme-preset="cyber-neon"] body {
+  background-image:
+    linear-gradient(oklch(0.85 0.16 200 / 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, oklch(0.85 0.16 200 / 0.05) 1px, transparent 1px);
+  background-size: 36px 36px;
+}

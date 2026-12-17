@@ -1,0 +1,460 @@
+"use client";
+
+import * as React from "react";
+
+import { BarChart3Icon, ChevronLeftIcon, ChevronRightIcon, Loader2Icon, SearchIcon, TerminalIcon } from "lucide-react";
+
+import { BottomDetailSheet, SheetFullscreenButton } from "@/components/bottom-detail-sheet";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { ColumnResizer, useResizableColumns } from "@/components/ui/column-resizer";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { api } from "@/lib/api";
+import type { CommandRecord, ToolStat } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+function fmtTime(ts: string) {
+  return new Date(ts).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+// toolInput renders a tool's raw input for display. Bash's {"command":"..."} is
+// unwrapped to the bare command; other tools show their pretty-printed JSON args.
+function toolInput(raw: string): string {
+  try {
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj.command === "string") return obj.command;
+    return JSON.stringify(obj, null, 2);
+  } catch {
+    /* not JSON */
+  }
+  return raw;
+}
+
+// truncate clips a string to maxLen characters.
+function truncate(s: string, maxLen: number): string {
+  const first = s.split("\n")[0]; // single-line preview
+  if (first.length <= maxLen) return first;
+  return first.slice(0, maxLen) + "…";
+}
+
+const PAGE_SIZES = [25, 50, 100];
+const CMD_MAX_LEN = 80;
+
+// 列宽默认值 = 改前表头上的 w-[Npx]；「输入」是唯一的自适应列，吃掉剩余宽度，
+// 所以不给它把手（拖其它列时它会自动让位）。
+const COLUMNS_STORAGE_KEY = "commands-column-widths";
+const COLUMN_DEFAULTS: Record<string, number> = {
+  ts: 130,
+  task: 60,
+  worker: 90,
+  tool: 110,
+  status: 60,
+};
+
+export function CommandsTab({ embedded = false }: { embedded?: boolean } = {}) {
+  const [page, setPage] = React.useState(0);
+  const [size, setSize] = React.useState(50);
+  const [query, setQuery] = React.useState("");
+  const [queryQ, setQueryQ] = React.useState("");
+  const [taskFilter, setTaskFilter] = React.useState("");
+
+  const [commands, setCommands] = React.useState<CommandRecord[]>([]);
+  const [total, setTotal] = React.useState(0);
+  const [loading, setLoading] = React.useState(false);
+
+  // 各工具调用次数。弹窗打开时才拉取（多一次聚合查询，不必每次翻页都付）。
+  const [statsOpen, setStatsOpen] = React.useState(false);
+  const [stats, setStats] = React.useState<ToolStat[]>([]);
+  const [statsLoading, setStatsLoading] = React.useState(false);
+
+  // Selected execution is rendered in a right-side detail sheet.
+  const [selected, setSelected] = React.useState<CommandRecord | null>(null);
+
+  // 列宽可拖动：宽度走 colgroup，行内不挂样式；拖过的结果按 storageKey 记住。
+  const cols = useResizableColumns(COLUMNS_STORAGE_KEY, COLUMN_DEFAULTS);
+  const resizer = (key: string, label: string) => (
+    <ColumnResizer
+      label={`调整${label}列的宽度`}
+      columnKey={key}
+      active={cols.activeKey === key}
+      width={cols.widths[key]}
+      onPointerDown={cols.startResize(key)}
+      onDoubleClick={cols.resetColumn(key)}
+    />
+  );
+
+  // Debounce search input.
+  React.useEffect(() => {
+    const t = setTimeout(() => setQueryQ(query.trim()), 300);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  // Reset page on filter change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: every filter change intentionally resets pagination.
+  React.useEffect(() => {
+    setPage(0);
+  }, [queryQ, taskFilter, size]);
+
+  // Load data.
+  React.useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    api
+      .commands({ task: taskFilter || undefined, q: queryQ || undefined, page, size })
+      .then((r) => {
+        if (!alive) return;
+        setCommands(r.commands ?? []);
+        setTotal(r.total ?? 0);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setCommands([]);
+        setTotal(0);
+      })
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [page, size, queryQ, taskFilter]);
+
+  // 统计跟随筛选条件走，和表格描述的是同一批记录（但不分页）。
+  React.useEffect(() => {
+    if (!statsOpen) return;
+    let alive = true;
+    setStatsLoading(true);
+    api
+      .commandStats({ task: taskFilter || undefined, q: queryQ || undefined })
+      .then((r) => alive && setStats(r.stats ?? []))
+      .catch(() => alive && setStats([]))
+      .finally(() => alive && setStatsLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [statsOpen, queryQ, taskFilter]);
+
+  const statsTotal = stats.reduce((n, s) => n + s.total, 0);
+  const statsErrors = stats.reduce((n, s) => n + s.errors, 0);
+  const statsMax = stats.reduce((n, s) => Math.max(n, s.total), 0);
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  const rangeStart = total === 0 ? 0 : page * size + 1;
+  const rangeEnd = page * size + commands.length;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
+      {/* Header — 嵌入页签时目标页已有 H1，这里只留计数徽标，避免双标题 */}
+      {!embedded && (
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <TerminalIcon className="h-5 w-5 text-muted-foreground" />
+            <h1 className="text-xl font-semibold tracking-tight">工具执行</h1>
+            <Badge variant="secondary">{total}</Badge>
+          </div>
+        </div>
+      )}
+      {embedded && <div className="text-muted-foreground text-xs">共 {total} 条工具执行记录</div>}
+
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative max-w-sm flex-1">
+          <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            placeholder="搜索工具 / 参数..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="h-8 pl-8"
+          />
+        </div>
+        <Input
+          placeholder="任务 ID"
+          className="h-8 w-28"
+          value={taskFilter}
+          onChange={(e) => setTaskFilter(e.target.value.replace(/\D/g, ""))}
+        />
+        <Select value={String(size)} onValueChange={(v) => setSize(Number(v))}>
+          <SelectTrigger size="sm" className="w-28">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {PAGE_SIZES.map((n) => (
+              <SelectItem key={n} value={String(n)}>
+                {n} / 页
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Button variant="outline" size="sm" className="h-8" onClick={() => setStatsOpen(true)}>
+          <BarChart3Icon className="size-4" />
+          统计
+        </Button>
+
+        <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+          <span className="tabular-nums">
+            {rangeStart}–{rangeEnd} / {total}
+          </span>
+          <Button
+            variant="outline"
+            size="icon"
+            className="size-8"
+            disabled={page <= 0}
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+          >
+            <ChevronLeftIcon />
+          </Button>
+          <span className="tabular-nums">
+            {page + 1} / {totalPages}
+          </span>
+          <Button
+            variant="outline"
+            size="icon"
+            className="size-8"
+            disabled={page + 1 >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+          >
+            <ChevronRightIcon />
+          </Button>
+        </div>
+      </div>
+
+      {/* History table */}
+      <div className="flex min-h-[420px] flex-1 flex-col">
+        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
+          <div className="min-h-0 flex-1 overflow-auto">
+            <Table className={cn("table-fixed", cols.tableClassName)}>
+              {/* 列宽走 colgroup；「输入」留空即自适应剩余宽度。 */}
+              <colgroup>
+                <col style={{ width: cols.widths.ts }} />
+                <col style={{ width: cols.widths.task }} />
+                <col style={{ width: cols.widths.worker }} />
+                <col style={{ width: cols.widths.tool }} />
+                <col />
+                <col style={{ width: cols.widths.status }} />
+              </colgroup>
+              <TableHeader className="sticky top-0 z-10 bg-card">
+                <TableRow>
+                  <TableHead className="relative">
+                    时间
+                    {resizer("ts", "时间")}
+                  </TableHead>
+                  <TableHead className="relative">
+                    任务
+                    {resizer("task", "任务")}
+                  </TableHead>
+                  <TableHead className="relative">
+                    Worker
+                    {resizer("worker", "Worker")}
+                  </TableHead>
+                  <TableHead className="relative">
+                    工具
+                    {resizer("tool", "工具")}
+                  </TableHead>
+                  <TableHead className="min-w-40">输入</TableHead>
+                  <TableHead className="relative" data-column-key="status">
+                    状态
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {loading && commands.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={6} className="py-12 text-center">
+                      <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+                    </TableCell>
+                  </TableRow>
+                ) : commands.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={6} className="py-12 text-center text-sm text-muted-foreground">
+                      暂无工具执行记录
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  commands.map((cmd) => (
+                    <TableRow
+                      key={cmd.id}
+                      className={cn("cursor-pointer", selected?.id === cmd.id && "bg-accent hover:bg-accent")}
+                      onClick={() => setSelected(cmd)}
+                    >
+                      <TableCell className="overflow-hidden text-xs text-muted-foreground tabular-nums">
+                        {fmtTime(cmd.created_at)}
+                      </TableCell>
+                      <TableCell className="overflow-hidden text-xs font-mono text-muted-foreground">
+                        #{cmd.exploration_id}
+                      </TableCell>
+                      <TableCell className="overflow-hidden">
+                        <Badge variant="outline" className="text-xs font-mono">
+                          {cmd.worker || "-"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="overflow-hidden">
+                        <Badge variant="secondary" className="text-xs font-mono">
+                          {cmd.tool || "-"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="max-w-0">
+                        <code className="block truncate font-mono text-xs">
+                          {truncate(toolInput(cmd.command), CMD_MAX_LEN)}
+                        </code>
+                      </TableCell>
+                      <TableCell className="overflow-hidden">
+                        {cmd.is_error ? (
+                          <Badge variant="destructive" className="text-xs">
+                            失败
+                          </Badge>
+                        ) : (
+                          <Badge variant="secondary" className="text-xs text-tone-green">
+                            成功
+                          </Badge>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </Card>
+      </div>
+
+      {/* 工具调用统计：与表格同一批记录（同筛选、不分页） */}
+      <Dialog open={statsOpen} onOpenChange={setStatsOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>工具调用统计</DialogTitle>
+            <DialogDescription>
+              {taskFilter || queryQ ? "当前筛选条件下的全部记录" : "全部工具执行记录"}
+              {stats.length > 0 && (
+                <>
+                  {" · "}
+                  <span className="tabular-nums">{stats.length}</span> 个工具 ·{" "}
+                  <span className="tabular-nums">{statsTotal}</span> 次调用
+                  {statsErrors > 0 && (
+                    <>
+                      {" · 失败 "}
+                      <span className="tabular-nums text-tone-red">{statsErrors}</span>
+                    </>
+                  )}
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+
+          {statsLoading && stats.length === 0 ? (
+            <div className="py-10 text-center">
+              <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+            </div>
+          ) : stats.length === 0 ? (
+            <div className="py-10 text-center text-sm text-muted-foreground">暂无统计数据</div>
+          ) : (
+            <div className="-mr-2 max-h-[55vh] space-y-1 overflow-auto pr-2">
+              {stats.map((s) => (
+                <div key={s.tool} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md p-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-mono text-xs font-medium">{s.tool}</span>
+                      {s.errors > 0 && <span className="text-[12px] tabular-nums text-tone-red">失败 {s.errors}</span>}
+                    </div>
+                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full bg-primary"
+                        style={{ width: `${statsMax > 0 ? (s.total / statsMax) * 100 : 0}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-xs font-semibold tabular-nums">{s.total}</div>
+                    <div className="text-[12px] tabular-nums text-muted-foreground">
+                      {statsTotal > 0 ? ((s.total / statsTotal) * 100).toFixed(1) : "0.0"}%
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <BottomDetailSheet
+        open={selected !== null}
+        onOpenChange={(open) => !open && setSelected(null)}
+        storageKey="commands-sheet-height"
+      >
+        {({ expanded, toggleExpanded }) =>
+          selected ? (
+            <>
+              <SheetHeader className="border-b px-5 pt-1 pb-3">
+                <div className="flex items-center gap-2 pr-12">
+                  <SheetTitle className="text-base">工具执行详情</SheetTitle>
+                  <div className="ml-auto flex items-center gap-1">
+                    <span className="text-xs text-muted-foreground tabular-nums">{fmtTime(selected.created_at)}</span>
+                    <SheetFullscreenButton expanded={expanded} onToggle={toggleExpanded} />
+                  </div>
+                </div>
+                <SheetDescription asChild>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className="font-mono text-xs">
+                      #{selected.exploration_id}
+                    </Badge>
+                    <Badge variant="outline" className="font-mono text-xs">
+                      {selected.worker || "-"}
+                    </Badge>
+                    <Badge variant="secondary" className="font-mono text-xs">
+                      {selected.tool || "-"}
+                    </Badge>
+                    {selected.is_error ? (
+                      <Badge variant="destructive" className="text-xs">
+                        失败
+                      </Badge>
+                    ) : (
+                      <Badge variant="secondary" className="text-xs text-tone-green">
+                        成功
+                      </Badge>
+                    )}
+                  </div>
+                </SheetDescription>
+              </SheetHeader>
+              {/* 与流量页同一版式：宽屏左右并列，窄屏自动堆叠。 */}
+              <div className="grid min-h-0 flex-1 grid-cols-1 gap-0 lg:grid-cols-2 lg:divide-x">
+                <section className="flex min-h-0 min-w-0 flex-col">
+                  <div className="flex items-center gap-2 px-5 pt-4 pb-2 font-medium text-xs text-muted-foreground">
+                    <span className="text-primary">输入 Input</span>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-auto">
+                    <pre className="p-5 font-mono text-xs break-all whitespace-pre-wrap">
+                      {toolInput(selected.command)}
+                    </pre>
+                  </div>
+                </section>
+                <section className="flex min-h-0 min-w-0 flex-col">
+                  <div className="flex items-center gap-2 px-5 pt-4 pb-2 font-medium text-xs text-muted-foreground">
+                    <span className="text-primary">输出 Output</span>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-auto">
+                    <pre
+                      className={cn(
+                        "p-5 font-mono text-xs break-all whitespace-pre-wrap",
+                        selected.is_error && "text-tone-red",
+                      )}
+                    >
+                      {selected.output || "（空）"}
+                    </pre>
+                  </div>
+                </section>
+              </div>
+            </>
+          ) : null
+        }
+      </BottomDetailSheet>
+    </div>
+  );
+}

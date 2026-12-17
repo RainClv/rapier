@@ -1,0 +1,117 @@
+/*
+label: 极限
+value: contrast-neon
+*/
+/* 近黑底 + 纯白字，荧光强调。面向无障碍与强光环境的最高清晰度。 */
+
+:root[data-theme-preset="contrast-neon"] {
+  --radius: 0.4rem;
+  /* RAPIER logo — 极限 identity */
+  --logo-blade-light: #00a06a;
+  --logo-blade-mid: #008a5c;
+  --logo-blade-deep: #006a48;
+  --logo-pommel: #a06a10;
+  --logo-word: #000000;
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.08 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.08 0 0);
+  --primary: oklch(0.42 0.15 160);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.94 0 0);
+  --secondary-foreground: oklch(0.08 0 0);
+  --muted: oklch(0.93 0 0);
+  --muted-foreground: oklch(0.35 0 0);
+  --accent: oklch(0.92 0.04 160);
+  --accent-foreground: oklch(0.28 0.12 160);
+  --destructive: oklch(0.53 0.24 25);
+  --border: oklch(0.45 0 0);
+  --input: oklch(0.45 0 0);
+  --ring: oklch(0.42 0.15 160);
+  --chart-1: oklch(0.42 0.15 160);
+  --chart-2: oklch(0.55 0.2 330);
+  --chart-3: oklch(0.5 0.14 160);
+  --chart-4: oklch(0.48 0.17 205);
+  --chart-5: oklch(0.55 0.16 95);
+  --sidebar: oklch(0.96 0 0);
+  --sidebar-foreground: oklch(0.08 0 0);
+  --sidebar-primary: oklch(0.42 0.15 160);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.92 0.04 160);
+  --sidebar-accent-foreground: oklch(0.28 0.12 160);
+  --sidebar-border: oklch(0.45 0 0);
+  --sidebar-ring: oklch(0.42 0.15 160);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.08 0 0);
+  --shadow-2xs: 0 0 0 1px oklch(0.62 0.15 160 / 0.2);
+  --shadow-xs: 0 0 6px oklch(0.62 0.15 160 / 0.18);
+  --shadow-sm: 0 0 10px oklch(0.62 0.15 160 / 0.2), 0 0 2px oklch(0.62 0.15 160 / 0.25);
+  --shadow: 0 0 14px oklch(0.62 0.15 160 / 0.22), 0 0 3px oklch(0.62 0.15 160 / 0.3);
+  --shadow-md: 0 0 20px oklch(0.62 0.15 160 / 0.24), 0 0 5px oklch(0.62 0.15 160 / 0.3);
+  --shadow-lg: 0 0 28px oklch(0.62 0.15 160 / 0.26), 0 0 8px oklch(0.62 0.15 160 / 0.32);
+  --shadow-xl: 0 0 40px oklch(0.62 0.15 160 / 0.3), 0 0 12px oklch(0.62 0.15 160 / 0.35);
+  --shadow-2xl: 0 0 56px oklch(0.62 0.15 160 / 0.34), 0 0 18px oklch(0.62 0.15 160 / 0.4);
+}
+
+.dark:root[data-theme-preset="contrast-neon"] {
+  /* RAPIER logo — 极限 identity (dark) */
+  --logo-blade-light: #7dffd0;
+  --logo-blade-mid: #00ffa8;
+  --logo-blade-deep: #00a06a;
+  --logo-pommel: #ffcf40;
+  --logo-word: #ffffff;
+  --background: oklch(0.06 0 0);
+  --foreground: oklch(1 0 0);
+  --card: oklch(0.11 0 0);
+  --card-foreground: oklch(1 0 0);
+  --popover: oklch(0.11 0 0);
+  --popover-foreground: oklch(1 0 0);
+  --primary: oklch(0.88 0.2 160);
+  --primary-foreground: oklch(0.05 0 0);
+  --secondary: oklch(0.18 0 0);
+  --secondary-foreground: oklch(1 0 0);
+  --muted: oklch(0.16 0 0);
+  --muted-foreground: oklch(0.82 0 0);
+  --accent: oklch(0.2 0.08 160);
+  --accent-foreground: oklch(0.9 0.14 160);
+  --destructive: oklch(0.68 0.22 25);
+  --border: oklch(0.4 0 0);
+  --input: oklch(0.4 0 0);
+  --ring: oklch(0.88 0.2 160);
+  --chart-1: oklch(0.88 0.2 160);
+  --chart-2: oklch(0.78 0.17 330);
+  --chart-3: oklch(0.8 0.13 160);
+  --chart-4: oklch(0.75 0.15 210);
+  --chart-5: oklch(0.82 0.14 95);
+  --sidebar: oklch(0.08 0 0);
+  --sidebar-foreground: oklch(1 0 0);
+  --sidebar-primary: oklch(0.88 0.2 160);
+  --sidebar-primary-foreground: oklch(0.16 0.03 160);
+  --sidebar-accent: oklch(0.2 0.08 160);
+  --sidebar-accent-foreground: oklch(0.9 0.14 160);
+  --sidebar-border: oklch(0.4 0 0);
+  --sidebar-ring: oklch(0.88 0.2 160);
+  --shadow-2xs: 0 0 0 1px oklch(0.88 0.15 160 / 0.18);
+  --shadow-xs: 0 0 6px oklch(0.88 0.15 160 / 0.2);
+  --shadow-sm: 0 0 10px oklch(0.88 0.15 160 / 0.22), 0 0 2px oklch(0.88 0.15 160 / 0.3);
+  --shadow: 0 0 14px oklch(0.88 0.15 160 / 0.25), 0 0 3px oklch(0.88 0.15 160 / 0.35);
+  --shadow-md: 0 0 20px oklch(0.88 0.15 160 / 0.28), 0 0 5px oklch(0.88 0.15 160 / 0.38);
+  --shadow-lg: 0 0 28px oklch(0.88 0.15 160 / 0.3), 0 0 8px oklch(0.88 0.15 160 / 0.4);
+  --shadow-xl: 0 0 40px oklch(0.88 0.15 160 / 0.34), 0 0 12px oklch(0.88 0.15 160 / 0.45);
+  --shadow-2xl: 0 0 56px oklch(0.88 0.15 160 / 0.38), 0 0 18px oklch(0.88 0.15 160 / 0.5);
+}
+
+/* 氛围：细网格背景，仅在本 preset 下生效 */
+:root[data-theme-preset="contrast-neon"] body {
+  background-image:
+    linear-gradient(oklch(0.62 0.15 160 / 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, oklch(0.62 0.15 160 / 0.035) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+.dark:root[data-theme-preset="contrast-neon"] body {
+  background-image:
+    linear-gradient(oklch(0.82 0.15 160 / 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, oklch(0.82 0.15 160 / 0.045) 1px, transparent 1px);
+  background-size: 36px 36px;
+}

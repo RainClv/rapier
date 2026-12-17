@@ -1,0 +1,1303 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   认证页样式（自 globals.css 拆出 · DESIGN-SPEC §5.2）
+   ───────────────────────────────────────────────────────────────────────
+   作用范围：登录 / 初始化 / 强制改密 / 选模式 / 404 五个认证触点。
+   全部颜色走主题令牌（--primary / --background / --tone-* / --logo-*），
+   随 6 套 preset 与明暗模式联动；动效一律尊重 prefers-reduced-motion。
+   ═══════════════════════════════════════════════════════════════════════ */
+/* ═══════════════════════════════════════════════════════════════════════
+   认证页（登录 / 初始化 / 强制改密 / 选模式 / 404）—— 主题化安全控制台外壳
+   ───────────────────────────────────────────────────────────────────────
+   设计口径：
+   1. 认证页跟随当前主题 preset 与明暗模式（与工作台同一套令牌），
+      不再固定深空青蓝；装饰层用 --primary / --foreground 的 color-mix。
+   2. 装饰层（网格 / 扫描线 / 刻度环 / 数字雨）一律 pointer-events:none 且
+      aria-hidden，纯气氛，不参与布局与可访问性树。
+   3. 文本颜色全部走语义令牌（foreground / muted-foreground / primary /
+      destructive / tone-*），在任意 preset 下自动保持可读性。
+   4. 所有动效在 prefers-reduced-motion: reduce 下关闭。
+   ═══════════════════════════════════════════════════════════════════════ */
+.authx-shell {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background:
+    radial-gradient(120% 92% at 24% 28%, color-mix(in oklch, var(--primary) 16%, transparent), transparent 60%),
+    radial-gradient(88% 70% at 84% 80%, color-mix(in oklch, var(--primary) 8%, transparent), transparent 62%),
+    linear-gradient(
+      168deg,
+      var(--background) 0%,
+      color-mix(in oklch, var(--background) 88%, var(--primary)) 52%,
+      var(--background) 100%
+    );
+  color: var(--foreground);
+}
+
+/* 细网格：中心清晰、四周淡出 */
+.authx-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-image:
+    linear-gradient(color-mix(in oklch, var(--primary) 7%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in oklch, var(--primary) 7%, transparent) 1px, transparent 1px);
+  background-size: 44px 44px;
+  -webkit-mask-image: radial-gradient(130% 88% at 30% 30%, #000 22%, transparent 78%);
+  mask-image: radial-gradient(130% 88% at 30% 30%, #000 22%, transparent 78%);
+  pointer-events: none;
+}
+
+/* 扫描线：自上而下缓慢掠过，节奏压到 12s，不制造频闪 */
+.authx-shell::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -26%;
+  height: 26%;
+  z-index: 0;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    color-mix(in oklch, var(--primary) 8%, transparent) 62%,
+    color-mix(in oklch, var(--primary) 14%, transparent) 88%,
+    transparent 100%
+  );
+  animation: authx-scan 12s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes authx-scan {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(500%);
+  }
+}
+
+/* 内容层压在装饰层之上 */
+.authx-shell > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* 装饰层（数字雨 / 沉浸式背景 / 开场动画）必须脱离 flex 流，
+   否则会被上面的 relative 拉进布局把内容挤偏。用同级更高特异性锁定 absolute。 */
+.authx-shell > .authx-rain,
+.authx-shell > .authx-immersive,
+.authx-shell > .authx-boot {
+  position: absolute;
+  inset: 0;
+}
+.authx-shell > .authx-boot {
+  position: fixed;
+}
+
+/* ── 左栏：品牌 HUD ───────────────────────────────────────────────── */
+.authx-aside {
+  position: relative;
+  overflow: hidden;
+}
+
+/* 右缘一道极淡的竖向分隔，让左右两栏有层次而不是一整块 */
+.authx-aside::after {
+  content: "";
+  position: absolute;
+  top: 8%;
+  bottom: 8%;
+  right: 0;
+  width: 1px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    color-mix(in oklch, var(--primary) 34%, transparent) 22%,
+    color-mix(in oklch, var(--primary) 34%, transparent) 78%,
+    transparent
+  );
+  pointer-events: none;
+}
+
+/* 右栏：比左栏略深一档，形成「操作面板」与「展示面」的层次 */
+.authx-panel {
+  background: color-mix(in oklch, var(--background) 55%, transparent);
+}
+
+/* 六边形 HUD：静态同心环 + 两条反向旋转刻度环 */
+.authx-hud {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.authx-ring {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in oklch, var(--primary) 20%, transparent);
+  pointer-events: none;
+}
+
+.authx-ring--dash {
+  border-style: dashed;
+  border-color: color-mix(in oklch, var(--primary) 32%, transparent);
+  animation: authx-spin 46s linear infinite;
+}
+
+.authx-ring--slow {
+  border-color: color-mix(in oklch, var(--primary) 22%, transparent);
+  animation: authx-spin 74s linear infinite reverse;
+}
+
+.authx-ring--glow {
+  border-color: color-mix(in oklch, var(--primary) 26%, transparent);
+  box-shadow: 0 0 60px -22px color-mix(in oklch, var(--primary) 50%, transparent) inset;
+}
+
+@keyframes authx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── 表单卡：主题玻璃 + HUD 角标 ───────────────────────────────────── */
+.authx-glass {
+  position: relative;
+  border: 1px solid color-mix(in oklch, var(--primary) 24%, var(--border));
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklch, var(--card) 82%, transparent),
+    color-mix(in oklch, var(--card) 92%, var(--background))
+  );
+  box-shadow:
+    0 1px 0 0 color-mix(in oklch, var(--foreground) 6%, transparent) inset,
+    0 28px 80px -34px color-mix(in oklch, var(--primary) 38%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* 左上 / 右下两个括号角标，替代圆角切角（clip-path 会把边框一起裁掉） */
+.authx-corners::before,
+.authx-corners::after {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-color: color-mix(in oklch, var(--primary) 60%, transparent);
+  pointer-events: none;
+}
+
+.authx-corners::before {
+  top: -1px;
+  left: -1px;
+  border-top: 1px solid;
+  border-left: 1px solid;
+  border-top-left-radius: 10px;
+}
+
+.authx-corners::after {
+  right: -1px;
+  bottom: -1px;
+  border-right: 1px solid;
+  border-bottom: 1px solid;
+  border-bottom-right-radius: 10px;
+}
+
+/* 终端标题条 */
+.authx-term {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.9rem;
+  border-bottom: 1px solid color-mix(in oklch, var(--primary) 18%, transparent);
+  background: color-mix(in oklch, var(--background) 60%, transparent);
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: color-mix(in oklch, var(--foreground) 72%, transparent);
+}
+
+/* 状态徽章：等宽、大写、极细描边 */
+.authx-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.28rem 0.6rem;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in oklch, var(--primary) 34%, transparent);
+  background: color-mix(in oklch, var(--primary) 9%, transparent);
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  line-height: 1;
+  text-transform: uppercase;
+  color: var(--primary);
+}
+
+/* 键值行：左键右值，底纹用点线引导视线 */
+.authx-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  letter-spacing: 0.1em;
+}
+
+.authx-kv__k {
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.authx-kv__v {
+  color: var(--primary);
+}
+
+/* 分隔线 */
+.authx-rule {
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklch, var(--primary) 38%, transparent) 50%,
+    transparent
+  );
+}
+
+/* ── 输入组：主题底 + 聚焦时主色辉光 ───────────────────────────────── */
+.authx-shell .authx-inputgroup {
+  border-color: color-mix(in oklch, var(--primary) 22%, var(--border));
+  background: color-mix(in oklch, var(--background) 70%, transparent);
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    background 0.18s ease;
+}
+
+.authx-shell .authx-inputgroup:hover:not(:has(input:disabled)) {
+  border-color: color-mix(in oklch, var(--primary) 45%, var(--border));
+}
+
+.authx-shell .authx-inputgroup:focus-within {
+  border-color: color-mix(in oklch, var(--primary) 70%, transparent);
+  background: color-mix(in oklch, var(--background) 86%, transparent);
+  box-shadow:
+    0 0 0 3px color-mix(in oklch, var(--primary) 16%, transparent),
+    0 0 22px -8px color-mix(in oklch, var(--primary) 55%, transparent);
+}
+
+.authx-shell .authx-inputgroup input {
+  color: var(--foreground);
+}
+
+.authx-shell .authx-inputgroup input::placeholder {
+  color: color-mix(in oklch, var(--muted-foreground) 78%, transparent);
+}
+
+/* 字段聚焦联动：正在编辑的那一项，序号与标签同步提亮，视线不用再找 */
+.authx-field > label {
+  transition: color 0.18s ease;
+}
+
+.authx-field:focus-within > label {
+  color: var(--foreground);
+}
+
+.authx-field:focus-within > label > span {
+  color: var(--primary);
+}
+
+/* ── 主按钮：主题主色 + hover 扫光 ─────────────────────────────────── */
+.authx-cta {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid color-mix(in oklch, var(--primary) 55%, transparent);
+  background: linear-gradient(180deg, oklch(1 0 0 / 0.16), oklch(1 0 0 / 0) 46%), var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  box-shadow:
+    0 1px 0 0 oklch(1 0 0 / 0.14) inset,
+    0 10px 26px -14px color-mix(in oklch, var(--primary) 75%, transparent);
+  transition:
+    filter 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.12s ease;
+}
+
+.authx-cta:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow: 0 14px 32px -14px color-mix(in oklch, var(--primary) 90%, transparent);
+}
+
+.authx-cta:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.authx-cta:disabled {
+  filter: saturate(0.5) brightness(0.9);
+  box-shadow: none;
+}
+
+/* 扫光条：默认停在视口外，hover 时单次掠过 */
+.authx-cta::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 32%, oklch(1 0 0 / 0.32) 50%, transparent 68%);
+  transform: translateX(-130%);
+  pointer-events: none;
+}
+
+.authx-cta:hover:not(:disabled)::after {
+  animation: authx-sweep 0.9s ease;
+}
+
+@keyframes authx-sweep {
+  to {
+    transform: translateX(130%);
+  }
+}
+
+/* ── 提示条：错误 / 警示 / 成功 ────────────────────────────────────── */
+.authx-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklch, var(--destructive) 42%, transparent);
+  border-left: 2px solid var(--destructive);
+  background: color-mix(in oklch, var(--destructive) 12%, transparent);
+  padding: 0.55rem 0.75rem;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--foreground);
+}
+
+.authx-alert--warn {
+  border-color: color-mix(in oklch, var(--tone-amber) 42%, transparent);
+  border-left-color: var(--tone-amber);
+  background: color-mix(in oklch, var(--tone-amber) 12%, transparent);
+  color: var(--foreground);
+}
+
+.authx-alert--success {
+  border-color: color-mix(in oklch, var(--tone-green) 42%, transparent);
+  border-left-color: var(--tone-green);
+  background: color-mix(in oklch, var(--tone-green) 12%, transparent);
+  color: var(--foreground);
+  animation: authx-boot-fade 0.35s ease both;
+}
+
+/* ── 次要按钮（404 页返回等） ─────────────────────────────────────── */
+.authx-shell .authx-ghost-btn {
+  border-color: color-mix(in oklch, var(--primary) 28%, var(--border));
+  background: color-mix(in oklch, var(--background) 60%, transparent);
+  color: var(--foreground);
+}
+
+.authx-shell .authx-ghost-btn:hover {
+  border-color: color-mix(in oklch, var(--primary) 55%, transparent);
+  background: color-mix(in oklch, var(--primary) 12%, transparent);
+  color: var(--primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .authx-shell::after,
+  .authx-ring--dash,
+  .authx-ring--slow,
+  .authx-cta:hover::after,
+  .authx-splash,
+  .authx-splash__arc,
+  .authx-splash__ripple,
+  .authx-splash__mark {
+    animation: none;
+  }
+
+  /* 滑块静止在 -110% 会整条消失，这里让进度线退化成一条常亮细线 */
+  .authx-splash__bar {
+    animation: none;
+    width: 100%;
+    transform: none;
+    opacity: 0.55;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   居中舞台 / 认证序列 / 开场动画
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/* 全屏数字雨：压到低透明度，只做背景氛围，不与表单抢注意力 */
+.authx-rain {
+  opacity: 0.2;
+  -webkit-mask-image: radial-gradient(105% 82% at 50% 46%, #000 16%, transparent 74%);
+  mask-image: radial-gradient(105% 82% at 50% 46%, #000 16%, transparent 74%);
+}
+
+/* ── 整合式主卡：HUD + 标题 + 表单一卡到底 ─────────────────────────── */
+.authx-authcard {
+  box-shadow:
+    0 1px 0 0 color-mix(in oklch, var(--foreground) 8%, transparent) inset,
+    0 40px 110px -44px color-mix(in oklch, var(--primary) 45%, transparent),
+    0 0 0 1px color-mix(in oklch, var(--primary) 14%, transparent);
+}
+
+/* 品牌头部：给 HUD 之后加一道向下收拢的柔光，形成视觉重心。 */
+.authx-authcard__brand {
+  position: relative;
+  background: radial-gradient(
+    80% 70% at 50% 34%,
+    color-mix(in oklch, var(--primary) 10%, transparent),
+    color-mix(in oklch, var(--primary) 0%, transparent) 72%
+  );
+}
+
+/* 品牌锁标：图标与字标分层组合。 */
+.authx-lockup {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.authx-lockup__mark {
+  display: block;
+  width: clamp(86px, 7vw, 96px);
+  height: auto;
+  filter: drop-shadow(0 0 14px color-mix(in oklch, var(--primary) 42%, transparent))
+    drop-shadow(0 0 34px color-mix(in oklch, var(--primary) 22%, transparent));
+  animation: authx-immersive-breathe 5s ease-in-out infinite;
+}
+
+.authx-lockup__word {
+  font-size: clamp(20px, 1.6vw, 22px);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.15em;
+  /* 末字母后同样会带出一截字距空白，用负外边距把视觉重心拉回正中 */
+  margin-right: -0.15em;
+  color: var(--logo-word, var(--foreground));
+  text-shadow: 0 0 14px color-mix(in oklch, var(--primary) 34%, transparent);
+}
+
+/* ── 会话校验首屏 ───────────────────────────────────────────────────── */
+.authx-splash {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.15rem;
+  padding-inline: 1.5rem;
+  text-align: center;
+  animation: authx-splash-in 0.5s cubic-bezier(0.22, 0.9, 0.24, 1) both;
+}
+
+@keyframes authx-splash-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.authx-splash__orb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 210px;
+  height: 210px;
+}
+
+/* 扫描弧：conic 只留尾部一段亮弧，再用径向 mask 削成 2px 细环 */
+.authx-splash__arc {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: conic-gradient(
+    from 0deg,
+    color-mix(in oklch, var(--primary) 0%, transparent) 0deg 200deg,
+    color-mix(in oklch, var(--primary) 60%, transparent) 292deg,
+    color-mix(in oklch, var(--primary) 95%, transparent) 348deg,
+    color-mix(in oklch, var(--primary) 0%, transparent) 360deg
+  );
+  -webkit-mask-image: radial-gradient(closest-side, transparent calc(100% - 1.5px), #000 calc(100% - 0.75px));
+  mask-image: radial-gradient(closest-side, transparent calc(100% - 1.5px), #000 calc(100% - 0.75px));
+  animation: authx-spin 1.9s linear infinite;
+}
+
+/* 内层涟漪：缓慢外扩一圈就消失，暗示"正在握手" */
+.authx-splash__ripple {
+  position: absolute;
+  inset: 30px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in oklch, var(--primary) 26%, transparent);
+  animation: authx-splash-ripple 2.8s ease-out infinite;
+}
+
+@keyframes authx-splash-ripple {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.84);
+  }
+  72%,
+  100% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+}
+
+.authx-splash__mark {
+  position: relative;
+  display: block;
+  width: 96px;
+  height: auto;
+  filter: drop-shadow(0 0 16px color-mix(in oklch, var(--primary) 44%, transparent))
+    drop-shadow(0 0 40px color-mix(in oklch, var(--primary) 24%, transparent));
+  animation: authx-immersive-breathe 3.4s ease-in-out infinite;
+}
+
+.authx-splash__word {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.44em;
+  /* 与卡内字标同样处理：末字母后的字距空白用负外边距抵掉 */
+  margin-right: -0.44em;
+  color: var(--primary);
+  text-shadow: 0 0 16px color-mix(in oklch, var(--primary) 40%, transparent);
+}
+
+.authx-splash__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  letter-spacing: 0.16em;
+  color: var(--muted-foreground);
+}
+
+/* 不定长进度线：滑块两端都渐隐，看起来像一道光在跑 */
+.authx-splash__track {
+  position: relative;
+  display: block;
+  width: 196px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: color-mix(in oklch, var(--primary) 14%, transparent);
+}
+
+.authx-splash__bar {
+  position: absolute;
+  inset-block: 0;
+  width: 46%;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklch, var(--primary) 0%, transparent),
+    var(--primary) 52%,
+    color-mix(in oklch, var(--primary) 85%, transparent) 78%,
+    color-mix(in oklch, var(--primary) 0%, transparent)
+  );
+  animation: authx-splash-bar 1.5s cubic-bezier(0.62, 0, 0.36, 1) infinite;
+}
+
+@keyframes authx-splash-bar {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(262%);
+  }
+}
+
+.authx-splash__hint {
+  margin: 0;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  letter-spacing: 0.28em;
+  color: var(--muted-foreground);
+}
+
+/* 卡片入场：轻微上浮 + 淡入，避免首屏硬闪。表格类交互不受影响。 */
+.authx-authcard {
+  animation: authx-card-in 0.44s cubic-bezier(0.22, 0.9, 0.24, 1) both;
+}
+
+@keyframes authx-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* 行内渐显：错误提示、验证码提示等后插入的元素用 */
+.authx-enter {
+  animation: authx-enter 0.22s ease-out both;
+}
+
+@keyframes authx-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 分段线：与主题主色呼应 */
+.authx-authcard__fields,
+.authx-authcard__foot {
+  border-color: color-mix(in oklch, var(--primary) 16%, transparent);
+}
+.authx-authcard__foot {
+  background: color-mix(in oklch, var(--background) 45%, transparent);
+}
+
+/* 主卡内的主按钮：未满足前置条件时压暗、去光晕 */
+.authx-authcard .authx-cta:disabled {
+  filter: saturate(0.32) brightness(0.82);
+  opacity: 0.62;
+  box-shadow: none;
+}
+
+/* ── 沉浸式背景：放大的同心环 + 标志，作为整页主视觉 ───────────────── */
+.authx-immersive {
+  z-index: 0;
+}
+
+.authx-immersive__core {
+  position: absolute;
+  /* 圆心略偏上，给下方悬浮的表单卡留出呼吸空间；水平严格 50% 居中 */
+  top: 40%;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44rem;
+  height: 44rem;
+  max-width: 92vw;
+  max-height: 92vw;
+  transform: translate(-50%, -50%);
+}
+
+/* 环心能量核心：logo 前置后填补背景焦点，缓慢呼吸的柔光团 + 中心点 */
+.authx-immersive__core::before {
+  content: "";
+  position: absolute;
+  width: 26%;
+  height: 26%;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklch, var(--primary) 12%, transparent),
+    color-mix(in oklch, var(--primary) 4%, transparent) 45%,
+    transparent 70%
+  );
+  filter: blur(8px);
+  animation: authx-core-breathe 6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes authx-core-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+/* 三层环覆盖基类尺寸：外虚线 / 中反向 / 内发光 */
+.authx-immersive .authx-immersive__ring-a {
+  width: 100%;
+  height: 100%;
+  border-color: color-mix(in oklch, var(--primary) 20%, transparent);
+  animation-duration: 120s;
+}
+.authx-immersive .authx-immersive__ring-b {
+  width: 76%;
+  height: 76%;
+  border-color: color-mix(in oklch, var(--primary) 16%, transparent);
+  animation-duration: 90s;
+}
+.authx-immersive .authx-immersive__ring-c {
+  width: 54%;
+  height: 54%;
+  border-color: color-mix(in oklch, var(--primary) 20%, transparent);
+  box-shadow: 0 0 120px -30px color-mix(in oklch, var(--primary) 40%, transparent) inset;
+}
+
+/* 刻度环：radial mask 只留一圈细边，conic 渐变做出密集刻度 */
+.authx-immersive__ticks {
+  position: absolute;
+  width: 88%;
+  height: 88%;
+  margin: auto;
+  inset: 0;
+  border-radius: 9999px;
+  background: repeating-conic-gradient(
+    from 0deg,
+    color-mix(in oklch, var(--primary) 28%, transparent) 0deg 0.5deg,
+    transparent 0.5deg 6deg
+  );
+  -webkit-mask-image: radial-gradient(circle, transparent 69%, #000 70%, #000 72%, transparent 73%);
+  mask-image: radial-gradient(circle, transparent 69%, #000 70%, #000 72%, transparent 73%);
+  animation: authx-spin 160s linear infinite;
+  pointer-events: none;
+}
+
+/* 放大的标志：居中、发光、缓慢呼吸 */
+.authx-immersive__logo {
+  position: relative;
+  width: clamp(112px, 15vw, 172px);
+  height: auto;
+  opacity: 0.82;
+  filter: drop-shadow(0 0 42px color-mix(in oklch, var(--primary) 50%, transparent));
+  animation: authx-immersive-breathe 5s ease-in-out infinite;
+}
+
+@keyframes authx-immersive-breathe {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.04);
+  }
+}
+
+/* 悬浮表单卡：更通透的玻璃，透出背后的环 */
+.authx-immersive + .authx-stage .authx-authcard,
+.authx-authcard {
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklch, var(--card) 88%, transparent),
+    color-mix(in oklch, var(--card) 94%, var(--background))
+  );
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+/* 内容层严格居中：authx-stage 已是 flex，这里兜底防止主题 reset 干扰 */
+.authx-stage {
+  margin-inline: auto;
+}
+
+.authx-stage-foot {
+  border-top: 1px solid color-mix(in oklch, var(--primary) 16%, transparent);
+  padding-top: 0.9rem;
+}
+
+/* ── 认证序列步骤行 ─────────────────────────────────────────────────── */
+.authx-authseq {
+  animation: authx-seq-in 0.35s ease both;
+}
+
+@keyframes authx-seq-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.authx-step {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2.1rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 0.35rem 0.6rem;
+  color: var(--muted-foreground);
+  transition:
+    color 0.25s ease,
+    border-color 0.25s ease,
+    background 0.25s ease;
+}
+
+.authx-step__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border: 1px solid color-mix(in oklch, var(--foreground) 18%, transparent);
+  border-radius: 9999px;
+}
+
+.authx-step__index {
+  flex: none;
+  width: 1.4rem;
+}
+
+.authx-step__log {
+  color: var(--muted-foreground);
+  opacity: 0.8;
+}
+
+.authx-step--idle {
+  opacity: 0.62;
+}
+
+.authx-step--running {
+  border-color: color-mix(in oklch, var(--primary) 30%, transparent);
+  background: color-mix(in oklch, var(--primary) 8%, transparent);
+  color: var(--primary);
+}
+.authx-step--running .authx-step__icon {
+  border-color: color-mix(in oklch, var(--primary) 55%, transparent);
+  color: var(--primary);
+  animation: authx-step-pulse 1.1s ease-in-out infinite;
+}
+
+.authx-step--done {
+  color: var(--tone-green);
+}
+.authx-step--done .authx-step__icon {
+  border-color: color-mix(in oklch, var(--tone-green) 45%, transparent);
+  background: color-mix(in oklch, var(--tone-green) 12%, transparent);
+  color: var(--tone-green);
+}
+
+.authx-step--failed {
+  border-color: color-mix(in oklch, var(--destructive) 38%, transparent);
+  background: color-mix(in oklch, var(--destructive) 10%, transparent);
+  color: var(--destructive);
+}
+.authx-step--failed .authx-step__icon {
+  border-color: color-mix(in oklch, var(--destructive) 60%, transparent);
+  background: color-mix(in oklch, var(--destructive) 16%, transparent);
+  color: var(--destructive);
+}
+
+@keyframes authx-step-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in oklch, var(--primary) 35%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in oklch, var(--primary) 0%, transparent);
+  }
+}
+
+/* 认证进度条 */
+.authx-progress-track {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: color-mix(in oklch, var(--foreground) 12%, transparent);
+}
+.authx-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, var(--primary), color-mix(in oklch, var(--primary) 65%, white));
+  box-shadow: 0 0 14px -2px color-mix(in oklch, var(--primary) 80%, transparent);
+  transition: width 0.3s ease;
+}
+.authx-progress-fill--failed {
+  background: var(--destructive);
+  box-shadow: 0 0 14px -2px color-mix(in oklch, var(--destructive) 70%, transparent);
+}
+.authx-progress-fill--success {
+  background: var(--tone-green);
+  box-shadow: 0 0 14px -2px color-mix(in oklch, var(--tone-green) 80%, transparent);
+}
+
+.authx-authseq__emblem--success {
+  border-color: color-mix(in oklch, var(--tone-green) 50%, transparent);
+  background: color-mix(in oklch, var(--tone-green) 12%, transparent);
+  box-shadow: 0 0 30px -8px color-mix(in oklch, var(--tone-green) 60%, transparent);
+  animation: authx-authseq-pop 0.4s ease both;
+}
+
+@keyframes authx-authseq-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ── 开场动画（全屏 boot 序列） ─────────────────────────────────────── */
+.authx-boot {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background:
+    radial-gradient(110% 80% at 50% 44%, color-mix(in oklch, var(--primary) 22%, transparent), transparent 62%),
+    radial-gradient(80% 60% at 80% 86%, color-mix(in oklch, var(--primary) 12%, transparent), transparent 60%),
+    var(--background);
+  color: var(--foreground);
+  animation: authx-boot-in 0.32s ease both;
+}
+
+@keyframes authx-boot-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.authx-boot__grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(color-mix(in oklch, var(--primary) 7%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in oklch, var(--primary) 7%, transparent) 1px, transparent 1px);
+  background-size: 52px 52px;
+  -webkit-mask-image: radial-gradient(100% 78% at 50% 48%, #000 20%, transparent 76%);
+  mask-image: radial-gradient(100% 78% at 50% 48%, #000 20%, transparent 76%);
+  pointer-events: none;
+}
+
+.authx-boot__beam {
+  position: absolute;
+  top: -30%;
+  right: 0;
+  left: 0;
+  height: 30%;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    color-mix(in oklch, var(--primary) 14%, transparent) 70%,
+    transparent
+  );
+  animation: authx-boot-beam 1.8s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes authx-boot-beam {
+  to {
+    transform: translateY(480%);
+  }
+}
+
+.authx-boot__center {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(92vw, 34rem);
+}
+
+.authx-boot__hud {
+  position: absolute;
+  top: -6.6rem;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22rem;
+  height: 22rem;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.authx-boot__sweep {
+  position: absolute;
+  inset: 0;
+  width: 22rem;
+  height: 22rem;
+  margin: auto;
+  border-radius: 9999px;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    color-mix(in oklch, var(--primary) 26%, transparent) 24deg,
+    transparent 58deg
+  );
+  -webkit-mask-image: radial-gradient(circle, transparent 61%, #000 63%, #000 70%, transparent 72%);
+  mask-image: radial-gradient(circle, transparent 61%, #000 63%, #000 70%, transparent 72%);
+  animation: authx-spin 2.2s linear infinite;
+}
+
+.authx-boot__logo {
+  position: relative;
+  z-index: 1;
+  animation: authx-boot-logo 0.95s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.authx-boot__logo img {
+  width: 116px;
+  height: auto;
+  filter: drop-shadow(0 0 26px color-mix(in oklch, var(--primary) 55%, transparent));
+}
+
+@keyframes authx-boot-logo {
+  from {
+    opacity: 0;
+    transform: scale(0.5);
+    filter: blur(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+
+.authx-boot__caption {
+  margin-top: 1.8rem;
+  text-align: center;
+  animation: authx-boot-fade 0.6s ease 0.45s both;
+}
+
+@keyframes authx-boot-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.authx-boot__console {
+  width: 100%;
+  margin-top: 1.6rem;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid color-mix(in oklch, var(--primary) 22%, transparent);
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--background) 70%, transparent);
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.9;
+  color: color-mix(in oklch, var(--foreground) 80%, transparent);
+}
+
+.authx-boot__log-line {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  animation: authx-boot-log 0.35s ease both;
+}
+
+@keyframes authx-boot-log {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.authx-boot__progress {
+  width: 100%;
+  height: 3px;
+  margin-top: 1.2rem;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: color-mix(in oklch, var(--foreground) 12%, transparent);
+}
+.authx-boot__progress-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, var(--primary), color-mix(in oklch, var(--primary) 65%, white));
+  box-shadow: 0 0 16px -2px color-mix(in oklch, var(--primary) 80%, transparent);
+  animation: authx-boot-fill 2.6s linear both;
+}
+
+@keyframes authx-boot-fill {
+  from {
+    width: 0;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+.authx-boot__footer {
+  position: absolute;
+  right: 0;
+  bottom: 1.6rem;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  gap: 2rem;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  letter-spacing: 0.2em;
+  color: var(--muted-foreground);
+}
+.authx-boot__granted {
+  color: var(--tone-green);
+  animation: authx-boot-granted 1.1s ease-in-out infinite;
+}
+
+@keyframes authx-boot-granted {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .authx-authseq,
+  .authx-boot,
+  .authx-boot__beam,
+  .authx-boot__logo,
+  .authx-boot__caption,
+  .authx-boot__log-line,
+  .authx-boot__progress-fill,
+  .authx-boot__sweep,
+  .authx-boot__granted,
+  .authx-authseq__emblem--success,
+  .authx-alert--success,
+  .authx-immersive__ticks,
+  .authx-immersive__logo,
+  .authx-lockup__mark,
+  .authx-authcard,
+  .authx-enter,
+  .authx-immersive__core::before,
+  .authx-immersive .authx-immersive__ring-a,
+  .authx-immersive .authx-immersive__ring-b,
+  .authx-step--running .authx-step__icon {
+    animation: none;
+  }
+}
+
+/* ── 短视口下的认证页压缩（笔记本浏览器窗口常见 700–800px 高） ──────────
+   登录卡 + 底部状态条在 1440×900 下完整居中，但视口高度不足 860px 时
+   总高会超出首屏，底部被裁、看起来没对齐。这里按高度档位收紧纵向节奏，
+   并让 flex 居中在溢出时从顶部开始（safe center），避免内容被顶出可视区。 */
+.authx-shell .authx-stage,
+.authx-shell .authx-panel {
+  justify-content: safe center;
+}
+@media (max-height: 860px) {
+  .authx-shell .authx-stage {
+    padding-top: 1rem;
+    padding-bottom: 1rem;
+  }
+  .authx-shell .authx-panel {
+    padding-top: 1rem;
+    padding-bottom: 1rem;
+  }
+  .authx-shell .authx-authcard__brand {
+    padding-top: 0.9rem;
+    padding-bottom: 0.9rem;
+  }
+  .authx-shell .authx-authcard__brand > div:first-child {
+    margin-bottom: 0.6rem;
+  }
+  .authx-shell .authx-authcard__brand .authx-lockup__mark {
+    width: 66px;
+  }
+  .authx-shell .authx-authcard__brand h1 {
+    margin-top: 0.75rem;
+  }
+  .authx-shell .authx-authcard__brand p {
+    margin-top: 0.25rem;
+  }
+  .authx-shell .authx-authcard__brand .authx-badge {
+    margin-top: 0.5rem;
+  }
+  .authx-shell .authx-authcard__fields {
+    padding-top: 1rem;
+    padding-bottom: 1rem;
+  }
+  .authx-shell .authx-stage-foot {
+    padding-top: 0.5rem;
+  }
+}
+@media (max-height: 760px) {
+  .authx-shell .authx-stage {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+  .authx-shell .authx-panel {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+  .authx-shell .authx-authcard__brand {
+    padding-top: 0.6rem;
+    padding-bottom: 0.6rem;
+  }
+  .authx-shell .authx-authcard__brand .authx-lockup__mark {
+    width: 52px;
+  }
+  .authx-shell .authx-authcard__brand .authx-lockup {
+    gap: 0.3rem;
+  }
+  .authx-shell .authx-authcard__fields {
+    padding-top: 0.75rem;
+    padding-bottom: 0.75rem;
+  }
+  .authx-shell .authx-stage-foot {
+    gap: 0.25rem;
+  }
+}
+
+/* ── Theme-aware RAPIER logo ──────────────────────────────────────────
+   Inline SVG (components/rapier-logo.tsx) replaces the hardcoded <img>.
+   Symbol colours come from --logo-* tokens defined per theme preset, so the
+   mark tracks cyber-neon / emerald-neon and light/dark automatically. */
+.authx-lockup__mark > svg,
+.authx-splash__mark > svg {
+  width: 100%;
+  height: auto;
+}
+.authx-boot__logo > span > svg {
+  width: 130px;
+  height: auto;
+}
+/* Wordmark labels use the logo token instead of a hardcoded cyan. */
+.rapier-word,
+.authx-lockup__word {
+  color: var(--logo-word, #22e3ff);
+}
+.authx-lockup__word {
+  text-shadow: 0 0 14px color-mix(in oklch, var(--logo-blade-mid, #22e3ff) 34%, transparent);
+}
+.authx-splash__mark,
+.authx-lockup__mark {
+  filter: drop-shadow(0 0 16px color-mix(in oklch, var(--logo-blade-mid, #22e3ff) 44%, transparent))
+    drop-shadow(0 0 40px color-mix(in oklch, var(--logo-blade-deep, #b14dff) 24%, transparent));
+}
+.authx-boot__logo > span {
+  filter: drop-shadow(0 0 26px color-mix(in oklch, var(--logo-blade-mid, #22e3ff) 55%, transparent));
+}

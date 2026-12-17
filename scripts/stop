@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# 手动停止 RAPIER：先 SIGTERM 走优雅关闭（在途意图保留 running，下次启动自动重置），
+# 15s 内没退出才 SIGKILL。最后清掉 tmux 会话壳。
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SESSION="rapier"
+
+listen_pid() { lsof -nP -tiTCP:8091 -sTCP:LISTEN 2>/dev/null | head -1; }
+
+PID="$(listen_pid || true)"
+if [ -z "${PID:-}" ]; then
+  echo "没有进程监听 8091（服务未运行）。"
+  if tmux has-session -t "$SESSION" 2>/dev/null; then
+    tmux kill-session -t "$SESSION" && echo "已清理残留 tmux 会话 $SESSION"
+  fi
+  exit 0
+fi
+
+echo "优雅停止 PID ${PID}（SIGTERM）..."
+kill -TERM "$PID" 2>/dev/null || true
+
+for _ in $(seq 1 30); do
+  [ -z "$(listen_pid || true)" ] && break
+  sleep 0.5
+done
+
+if [ -n "$(listen_pid || true)" ]; then
+  echo "15s 内未退出，强制结束（SIGKILL）。"
+  echo "注意：硬杀会让在途意图停留在 running，下次 start-bg 启动时会自动重置为 open。"
+  kill -KILL "$PID" 2>/dev/null || true
+  sleep 1
+fi
+
+tmux kill-session -t "$SESSION" 2>/dev/null || true
+
+if [ -n "$(listen_pid || true)" ]; then
+  echo "警告：8091 仍被占用（PID $(listen_pid)），请检查是否有其他实例。" >&2
+  exit 1
+fi
+
+echo "已停止：8091 / 8099 均已释放，tmux 会话已清理。"

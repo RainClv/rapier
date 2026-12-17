@@ -1,0 +1,107 @@
+# backend
+/data/
+*.db
+*.db-wal
+*.db-shm
+config.json
+scheduler_state.json
+__pycache__/
+*.pyc
+*.pyo
+
+# frontend
+web/node_modules/
+web/.next/
+web/tsconfig.tsbuildinfo
+web/next-env.d.ts
+*.local
+
+# development tools
+.playwright-mcp/
+.playwright-cli/
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# docs
+# 产品文档按读者目的整理为四份；完整文档集见 docs/README.md，其余本地草稿不发布。
+/docs/*
+!/docs/README.md
+!/docs/overview.md
+!/docs/guide.md
+!/docs/capabilities.md
+!/docs/reference.md
+!/docs/概览.md
+!/docs/指南.md
+!/docs/能力.md
+!/docs/参考.md
+!/docs/prompts/
+
+# os
+.DS_Store
+Thumbs.db
+
+# claude code local state
+.claude/
+
+# 内嵌前端的单二进制产物
+/rapier
+# 低 CPU 单二进制方式（-tags embedui）的本地编译产物
+/rapier-bin
+# 一键更新在可执行文件旁留下的中间产物（暂存件 / 备份 / 失败版本 / 升级标记）
+/rapier.new
+/rapier.new.sha256
+/rapier.old
+/rapier.failed
+/rapier.upgrade.json
+/pkg/server/webui/dist/
+/dist/
+
+# JWT 签名密钥与凭证加密主密钥（运行时生成，存二进制同目录，绝不提交）
+/jwt.key
+/rapier_secret.key
+/initial_password
+/server/initial_password
+# 启动脚本从 .env 派生的 0600 运行环境文件（含 DSN 明文密码）
+/rapier.env
+
+# Docker 部署生成的本地环境（含密码/密钥，不提交）
+.env
+
+# 调度器运行/模拟产生的事件日志（测试产物，不提交）
+*-events.csv
+
+# bench 基准测试相关（本地产物，不提交）
+/bench/
+/Dockerfile.bench
+/Dockerfile.bench.v2
+
+# 升级/整理过程产生的带时间戳备份（不属于产品资产）
+/rapier.bak.*
+/data.bak.*/
+
+# 根目录的 Next 构建跟踪产物（web/.next 已忽略，这一处曾漏）
+/.next/
+
+# 本地开发过程产物，不属于产品资产
+# 注：/.audit/ 下的 plan baseline 被门禁脚本引用，保持跟踪，不加入忽略。
+/.workbuddy/
+/login*.yaml
+# 无时间戳的二进制备份（49MB）与靶场笔记 / UI 设计草稿，不随产品发布
+/rapier.bak
+/rapier.bak-*
+/rapier.bak[0-9]*
+/assets/design/ui-redesign/
+/memory/
+# 治理链 HMAC 本地密钥（签名用，绝不入库）
+audit_hmac.key
+# C2 implant 编译产物与 judge 复核留下的源码备份草稿（本地产物，不入库）
+/implant
+/implant.exe
+.bak-judge-*/
+*.bak
+
+# 运行生成的初始口令，绝不入库
+initial_password
+**/initial_password

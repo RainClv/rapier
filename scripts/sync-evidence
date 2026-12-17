@@ -1,0 +1,48 @@
+#!/bin/sh
+# 证据目录一致性同步（换装/迁移前后执行）。
+#
+# 背景：BaseDir() 固定为二进制所在目录，历史换装曾在不同 cwd 下留下
+# 仓库根 data/evidence 与 dist/<os>-<arch>/data/evidence 两份 blob。
+# 快照元数据只有一份，程序按二进制目录读，另一份的 blob 就会出现
+# "no such file or directory"。本脚本把两处目录合并成完全一致：
+#   - 按 SHA-256 校验文件名与内容一致，不覆盖已存在的同 hash 文件；
+#   - 缺失的文件从另一处复制过去，权限沿用源文件（0600）。
+#
+# 用法：scripts/sync-evidence [仓库根目录]
+set -eu
+
+ROOT=${1:-$(cd "$(dirname "$0")/.." && pwd)}
+PRIMARY="$ROOT/data/evidence/blobs"
+SECONDARY=""
+for candidate in "$ROOT"/dist/*/data/evidence/blobs; do
+  [ -d "$candidate" ] || continue
+  SECONDARY=$candidate
+  break
+done
+
+[ -d "$PRIMARY" ] || { echo "sync-evidence: 无主证据目录 $PRIMARY" >&2; exit 1; }
+
+copy_missing() {
+  src_root=$1
+  dst_root=$2
+  [ -d "$src_root" ] || return 0
+  copied=0
+  for src in "$src_root"/*/*.bin; do
+    [ -f "$src" ] || continue
+    rel=${src#"$src_root"/}
+    dst="$dst_root/$rel"
+    [ -f "$dst" ] && continue
+    hash=$(basename "$src" .bin)
+    actual=$(shasum -a 256 "$src" | awk '{print $1}')
+    [ "$actual" = "$hash" ] || { echo "sync-evidence: 哈希不符，跳过 $src" >&2; continue; }
+    mkdir -p "$(dirname "$dst")"
+    cp -p "$src" "$dst"
+    copied=$((copied + 1))
+  done
+  echo "sync-evidence: $src_root -> $dst_root 补齐 $copied 个"
+}
+
+copy_missing "$PRIMARY" "$SECONDARY"
+copy_missing "$SECONDARY" "$PRIMARY"
+echo "sync-evidence: 主目录 $(find "$PRIMARY" -name '*.bin' | wc -l | tr -d ' ') 个 blob"
+[ -n "$SECONDARY" ] && echo "sync-evidence: 次目录 $(find "$SECONDARY" -name '*.bin' | wc -l | tr -d ' ') 个 blob"

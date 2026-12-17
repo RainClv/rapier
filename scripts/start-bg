@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# 后台挂起启动 RAPIER：tmux 托管、脱离终端，关掉对话/终端不影响进程。
+# 刻意不做自动重拉、不做守护、不装 launchd —— 挂了就等你手动 start-bg。
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# 唯一运行入口：根目录二进制 + 根目录 data/（密钥、流量库、任务数据都在这里）。
+BIN="$ROOT/rapier"
+ENVFILE="$ROOT/rapier.env"
+LOGFILE="$ROOT/data/rapier-restart.log"
+SESSION="rapier"
+ADDR=":8091"
+PROXY="127.0.0.1:8099"
+
+listen_pid() { lsof -nP -tiTCP:8091 -sTCP:LISTEN 2>/dev/null | head -1; }
+
+PID="$(listen_pid || true)"
+if [ -n "${PID:-}" ]; then
+  echo "已在运行：PID $PID 正在监听 8091，无需重复启动。"
+  echo "手动停止：$ROOT/scripts/stop"
+  exit 0
+fi
+
+[ -x "$BIN" ] || { echo "二进制不存在或不可执行：$BIN" >&2; exit 1; }
+command -v tmux >/dev/null 2>&1 || { echo "未找到 tmux，无法后台挂起" >&2; exit 1; }
+
+# 从 .env 现场组装环境变量，落成 0600 文件。
+# 不用 tmux -e 直传：argv 会留在 tmux server 里，pgrep 可看到 DSN 明文密码。
+# 生成逻辑与 start.sh 共用 scripts/build-envfile.py，避免两个入口行为漂移。
+python3 "$ROOT/scripts/build-envfile.py" "$ROOT" "$ENVFILE"
+
+mkdir -p "$ROOT/data"
+tmux kill-session -t "$SESSION" 2>/dev/null || true
+tmux new-session -d -s "$SESSION" -c "$ROOT" \
+  "set -a; . '$ENVFILE'; set +a; exec '$BIN' -addr $ADDR -proxy $PROXY >> '$LOGFILE' 2>&1"
+
+for _ in $(seq 1 30); do
+  if curl -sf -o /dev/null "http://127.0.0.1:8091/api/health"; then
+    PID="$(listen_pid || true)"
+    echo "已后台挂起：PID ${PID:-?}（8091 + 8099 同进程）"
+    echo "  tmux 会话：${SESSION}   （查看：tmux attach -t ${SESSION}）"
+    echo "  日志：$LOGFILE"
+    echo "  手动停止：$ROOT/scripts/stop"
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "启动失败：30s 内健康检查未通过。查看日志尾部：" >&2
+tail -n 20 "$LOGFILE" >&2
+exit 1

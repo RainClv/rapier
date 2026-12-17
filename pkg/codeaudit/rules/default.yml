@@ -1,0 +1,444 @@
+# 内置 Semgrep 规则包（离线）。
+#
+# 为什么不是 p/default：容器以 --network none 启动，registry 规则拉不下来，
+# semgrep 会一直重试到超时被 kill（实测 120s 后 signal: killed）。规则必须随
+# 二进制走，扫描才是确定性的、可离线复现的。
+#
+# 收录口径与 builtinRules 一致：只收"静态可见且位置明确"的模式。命中一律是
+# 候选，是否真实可利用由 proof 流量或独立复测决定，规则本身不替模型下结论。
+#
+# 维护约定：
+#   1. 一条规则只能列同语法族的语言。跨语言必须拆开——semgrep 会用每个列出的
+#      语言分别解析所有 pattern，任何一条 pattern 在某语言下解析失败，整条规则
+#      被丢弃（silently，只进 errors 数组）。
+#   2. 新增规则必须给 id / message / severity / languages / metadata.cwe。
+#   3. 含裸冒号、花括号、等号的 pattern 值必须整体加引号，否则 YAML 断行。
+#   4. id 前缀统一 rapier.，便于和 registry 规则区分来源。
+#   5. 这个文件本身描述的是危险形态，不是危险代码。审计 RAPIER 自身时请把它
+#      加进任务的排除目录（codeaudit/rules），否则规则文本会命中自己。
+rules:
+  # ============================================================
+  # Python
+  # ============================================================
+  - id: rapier.py.sql.string-concat
+    languages: [python]
+    severity: ERROR
+    message: SQL 语句用字符串拼接/插值/格式化构造，用户输入可改变查询结构（CWE-89）。
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command"]
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: $CONN.execute($Q + $X, ...)
+          - pattern: $CONN.execute($Q % $X, ...)
+          - pattern: $CONN.execute($Q.format(...), ...)
+          - pattern: $CONN.executemany($Q + $X, ...)
+          - pattern: $CURSOR.execute($Q + $X, ...)
+      # 只在拼接/格式化形态下命中：参数化查询 execute(sql, params) 不该报。
+      - pattern-not: $CONN.execute($Q, $P)
+      - pattern-not: $CONN.execute($Q)
+
+  - id: rapier.py.cmdi
+    languages: [python]
+    severity: ERROR
+    message: 命令执行接口收到拼接/插值参数或开启 shell=True，命令注入（CWE-78）。
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command"]
+      category: security
+    pattern-either:
+      - pattern: subprocess.$F(..., shell=True, ...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+      - pattern: commands.getoutput(...)
+      - pattern: subprocess.$F($Q + $X, ...)
+
+  - id: rapier.py.deser
+    languages: [python]
+    severity: ERROR
+    message: 反序列化不可信数据（pickle/marshal/yaml.load），可导致任意代码执行（CWE-502）。
+    metadata:
+      cwe: ["CWE-502: Deserialization of Untrusted Data"]
+      category: security
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: cPickle.loads(...)
+      - pattern: marshal.loads(...)
+      - pattern: yaml.load($X)
+      - pattern: yaml.load($X, Loader=yaml.Loader)
+      - pattern: yaml.load($X, Loader=yaml.FullLoader)
+      - pattern: yaml.load($X, Loader=yaml.UnsafeLoader)
+      - pattern: yaml.unsafe_load(...)
+
+  - id: rapier.py.eval
+    languages: [python]
+    severity: ERROR
+    message: eval/exec 收到动态输入，代码注入（CWE-95）。
+    metadata:
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"]
+      category: security
+    pattern-either:
+      - pattern: eval($X)
+      - pattern: exec($X)
+
+  - id: rapier.py.tls.verify-disabled
+    languages: [python]
+    severity: ERROR
+    message: 关闭了 TLS 证书校验，可被中间人劫持（CWE-295）。
+    metadata:
+      cwe: ["CWE-295: Improper Certificate Validation"]
+      category: security
+    pattern-either:
+      - pattern: requests.$M(..., verify=False, ...)
+      - pattern: $S.get(..., verify=False, ...)
+      - pattern: $S.post(..., verify=False, ...)
+      - pattern: $S.request(..., verify=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+
+  - id: rapier.py.ssti
+    languages: [python]
+    severity: ERROR
+    message: 模板由动态字符串渲染，服务端模板注入（CWE-1336）。
+    metadata:
+      cwe: ["CWE-1336: Improper Neutralization of Special Elements Used in a Template Engine"]
+      category: security
+    pattern-either:
+      - pattern: render_template_string(...)
+      - pattern: Template(...).render(...)
+
+  - id: rapier.py.debug-true
+    languages: [python]
+    severity: WARNING
+    message: Flask 调试模式开启，生产环境可导致任意代码执行与信息泄露（CWE-489）。
+    metadata:
+      cwe: ["CWE-489: Active Debug Code"]
+      category: security
+    pattern-either:
+      - pattern: $APP.run(..., debug=True, ...)
+      - pattern: $APP.run(..., debug=True)
+
+  - id: rapier.py.path-traversal
+    languages: [python]
+    severity: ERROR
+    message: 文件路径由外部输入直接拼接，存在路径穿越（CWE-22）。
+    metadata:
+      cwe: ["CWE-22: Improper Limitation of a Pathname to a Restricted Directory"]
+      category: security
+    pattern-either:
+      - pattern: open(os.path.join($D, $X), ...)
+      - pattern: open($D + $X, ...)
+      - pattern: $F.save(os.path.join($D, $X), ...)
+
+  - id: rapier.py.secret.hardcoded
+    languages: [python]
+    severity: WARNING
+    message: 疑似硬编码凭据（CWE-798）。确认是否真实密钥；真实密钥须轮换并移入密钥管理。
+    metadata:
+      cwe: ["CWE-798: Use of Hard-coded Credentials"]
+      category: security
+    # 正则规则：跨语言的赋值形态用 AST 表达不可靠（关键字组合太多），
+    # 这里只要求"敏感名字 = 足够长的字符串字面量"。
+    pattern-regex: (?i)\b(password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|passphrase)\b\s*[:=]\s*["'][^"'\s]{8,}["']
+
+  - id: rapier.py.crypto.weak-hash
+    languages: [python]
+    severity: WARNING
+    message: MD5/SHA1 用于口令或安全用途，属弱哈希（CWE-916）。
+    metadata:
+      cwe: ["CWE-916: Use of Password Hash With Insufficient Computational Effort"]
+      category: security
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+      - pattern: md5(...)
+      - pattern: sha1(...)
+
+  - id: rapier.py.crypto.ecb
+    languages: [python]
+    severity: WARNING
+    message: AES ECB 模式，相同明文产生相同密文（CWE-327）。
+    metadata:
+      cwe: ["CWE-327: Use of a Broken or Risky Cryptographic Algorithm"]
+      category: security
+    pattern: AES.new($K, AES.MODE_ECB)
+
+  - id: rapier.py.upload
+    languages: [python]
+    severity: WARNING
+    message: 上传文件直接落盘，需确认扩展名/类型白名单（CWE-434）。
+    metadata:
+      cwe: ["CWE-434: Unrestricted Upload of File with Dangerous Type"]
+      category: security
+    pattern: $F.save(...)
+
+  # ============================================================
+  # JavaScript / TypeScript
+  # ============================================================
+  - id: rapier.js.cmdi
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: child_process 执行拼接命令，命令注入（CWE-78）。
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command"]
+      category: security
+    pattern-either:
+      - pattern: $CP.exec($Q + $X, ...)
+      - pattern: $CP.exec($Q, ...)
+      - pattern: $CP.execSync($Q + $X, ...)
+      - pattern: $CP.spawn($Q + $X, ...)
+      - pattern: $CP.spawnSync($Q + $X, ...)
+
+  - id: rapier.js.sql.string-concat
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: SQL 用字符串拼接构造，用户输入可改变查询结构（CWE-89）。
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command"]
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: $CONN.query($Q + $X, ...)
+          - pattern: $CONN.query($Q, ...)
+          - pattern: $CONN.execute($Q + $X, ...)
+          - pattern: $CONN.raw($Q + $X, ...)
+      - metavariable-pattern:
+          metavariable: $Q
+          # 只认"拼接形态"的查询串。模板字面量（反引号）在 YAML 里无法安全书写，
+          # 由 pattern-regex 兜住插值形态，避免为了一个语法牺牲整条规则。
+          pattern: $A + $B
+      - pattern-not: $CONN.query($Q, $P)
+
+  - id: rapier.js.sql.template-literal
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: SQL 用模板字面量插值构造，用户输入可改变查询结构（CWE-89）。
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command"]
+      category: security
+    pattern-regex: (?s)(query|execute|raw)\s*\(\s*[`][^`]*\$\{
+
+  - id: rapier.js.secret.hardcoded
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: 疑似硬编码凭据（CWE-798）。确认是否真实密钥；真实密钥须轮换并移入密钥管理。
+    metadata:
+      cwe: ["CWE-798: Use of Hard-coded Credentials"]
+      category: security
+    pattern-regex: (?i)\b(password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|passphrase)\b\s*[:=]\s*["'][^"'\s]{8,}["']
+
+  - id: rapier.js.crypto.weak-hash
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: MD5/SHA1 用于安全用途，属弱哈希（CWE-916）。
+    metadata:
+      cwe: ["CWE-916: Use of Password Hash With Insufficient Computational Effort"]
+      category: security
+    pattern-either:
+      - pattern: crypto.createHash("md5")
+      - pattern: crypto.createHash("sha1")
+
+  - id: rapier.js.eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: eval / new Function 收到动态输入，代码注入（CWE-95）。
+    metadata:
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"]
+      category: security
+    pattern-either:
+      - pattern: eval($X)
+      - pattern: new Function($X)
+      - pattern: vm.runInNewContext($X, ...)
+
+  - id: rapier.js.tls.verify-disabled
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: 关闭了 TLS 证书校验，可被中间人劫持（CWE-295）。
+    metadata:
+      cwe: ["CWE-295: Improper Certificate Validation"]
+      category: security
+    pattern-either:
+      - pattern: "rejectUnauthorized: false"
+      - pattern: 'process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"'
+
+  - id: rapier.js.xss.innerHTML
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: 写入 HTML 且内容来自变量，存在 XSS（CWE-79）。
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation"]
+      category: security
+    pattern-either:
+      - pattern: $EL.innerHTML = $X
+      - pattern: $EL.outerHTML = $X
+      - pattern: document.write($X)
+
+  - id: rapier.js.ssrf
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: 出站请求 URL 由变量控制，需确认是否可被外部输入影响（CWE-918）。
+    metadata:
+      cwe: ["CWE-918: Server-Side Request Forgery"]
+      category: security
+    pattern-either:
+      - pattern: axios.get($X, ...)
+      - pattern: axios.post($X, ...)
+      - pattern: fetch($X, ...)
+
+  - id: rapier.js.path-traversal
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: 文件路径由变量拼接，存在路径穿越（CWE-22）。
+    metadata:
+      cwe: ["CWE-22: Improper Limitation of a Pathname to a Restricted Directory"]
+      category: security
+    pattern-either:
+      - pattern: fs.readFileSync($D + $X, ...)
+      - pattern: fs.readFile($D + $X, ...)
+      - pattern: path.join($D, $X)
+
+  # ============================================================
+  # Go
+  # ============================================================
+  - id: rapier.go.cmdi
+    languages: [go]
+    severity: ERROR
+    message: 通过 sh -c / cmd /c 执行拼接命令，命令注入（CWE-78）。
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command"]
+      category: security
+    pattern-either:
+      - pattern: exec.Command("sh", "-c", $X, ...)
+      - pattern: exec.Command("bash", "-c", $X, ...)
+      - pattern: exec.Command("cmd", "/c", $X, ...)
+      - pattern: exec.Command($Q + $X, ...)
+      - pattern: exec.CommandContext($CTX, "sh", "-c", $X, ...)
+
+  - id: rapier.go.sql.string-concat
+    languages: [go]
+    severity: ERROR
+    message: SQL 用字符串拼接/格式化构造，用户输入可改变查询结构（CWE-89）。
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command"]
+      category: security
+    pattern-either:
+      - pattern: $DB.Query($Q + $X, ...)
+      - pattern: $DB.QueryRow($Q + $X, ...)
+      - pattern: $DB.Exec($Q + $X, ...)
+      - pattern: fmt.Sprintf($Q, $X)
+
+  - id: rapier.go.secret.hardcoded
+    languages: [go]
+    severity: WARNING
+    message: 疑似硬编码凭据（CWE-798）。确认是否真实密钥；真实密钥须轮换并移入密钥管理。
+    metadata:
+      cwe: ["CWE-798: Use of Hard-coded Credentials"]
+      category: security
+    pattern-regex: (?i)\b(password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|passphrase)\b\s*[:=]\s*"[^"\s]{8,}"
+
+  - id: rapier.go.tls.verify-disabled
+    languages: [go]
+    severity: ERROR
+    message: 关闭了 TLS 证书校验，可被中间人劫持（CWE-295）。
+    metadata:
+      cwe: ["CWE-295: Improper Certificate Validation"]
+      category: security
+    pattern: "InsecureSkipVerify: true"
+
+  # ============================================================
+  # PHP
+  # ============================================================
+  - id: rapier.php.cmdi
+    languages: [php]
+    severity: ERROR
+    message: PHP 命令执行函数收到拼接参数，命令注入（CWE-78）。
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command"]
+      category: security
+    pattern-either:
+      - pattern: system($Q . $X, ...)
+      - pattern: exec($Q . $X, ...)
+      - pattern: shell_exec($Q . $X, ...)
+      - pattern: passthru($Q . $X, ...)
+      - pattern: popen($Q . $X, ...)
+      - pattern: eval($X)
+
+  - id: rapier.php.deser
+    languages: [php]
+    severity: ERROR
+    message: unserialize 处理不可信输入，可触发 POP 链（CWE-502）。
+    metadata:
+      cwe: ["CWE-502: Deserialization of Untrusted Data"]
+      category: security
+    pattern: unserialize($X, ...)
+
+  - id: rapier.php.upload
+    languages: [php]
+    severity: WARNING
+    message: 上传文件直接落盘，未见扩展名/类型校验（CWE-434）。
+    metadata:
+      cwe: ["CWE-434: Unrestricted Upload of File with Dangerous Type"]
+      category: security
+    pattern: move_uploaded_file($TMP, $DST)
+
+  - id: rapier.php.sql.string-concat
+    languages: [php]
+    severity: ERROR
+    message: SQL 用字符串拼接构造，用户输入可改变查询结构（CWE-89）。
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command"]
+      category: security
+    pattern-either:
+      - pattern: mysqli_query($LINK, $Q . $X)
+      - pattern: $PDO->query($Q . $X)
+      - pattern: mysql_query($Q . $X)
+
+  # ============================================================
+  # Java
+  # ============================================================
+  - id: rapier.java.deser
+    languages: [java]
+    severity: ERROR
+    message: ObjectInputStream 反序列化不可信数据（CWE-502）。
+    metadata:
+      cwe: ["CWE-502: Deserialization of Untrusted Data"]
+      category: security
+    pattern-either:
+      - pattern: new ObjectInputStream(...).readObject()
+      - pattern: $OIS.readObject()
+      - pattern: new XStream(...).fromXML(...)
+
+  - id: rapier.java.sql.string-concat
+    languages: [java]
+    severity: ERROR
+    message: SQL 用字符串拼接构造，用户输入可改变查询结构（CWE-89）。
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command"]
+      category: security
+    pattern-either:
+      - pattern: $STMT.executeQuery($Q + $X)
+      - pattern: $STMT.execute($Q + $X)
+      - pattern: $STMT.executeUpdate($Q + $X)
+
+  - id: rapier.java.crypto.ecb
+    languages: [java]
+    severity: WARNING
+    message: AES ECB 模式，相同明文产生相同密文（CWE-327）。
+    metadata:
+      cwe: ["CWE-327: Use of a Broken or Risky Cryptographic Algorithm"]
+      category: security
+    pattern: Cipher.getInstance("AES/ECB/...")
+
+  # ============================================================
+  # Ruby
+  # ============================================================
+  - id: rapier.ruby.cmdi
+    languages: [ruby]
+    severity: ERROR
+    message: 命令执行收到拼接参数，命令注入（CWE-78）。
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command"]
+      category: security
+    pattern-either:
+      - pattern: system($Q + $X)
+      - pattern: eval($X)
+      - pattern: Open3.capture3($Q + $X)

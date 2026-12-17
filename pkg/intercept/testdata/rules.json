@@ -1,0 +1,210 @@
+[
+  {
+    "id": 2,
+    "name": "[内置] 删除系统关键目录",
+    "pattern": "\\brm\\b[^\"'\\n]{0,60}[\"'\\s](/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root|/(?:\\s|$|[\"']))",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 3,
+    "name": "[内置] 磁盘格式化 mkfs",
+    "pattern": "\\bmkfs\\b",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 4,
+    "name": "[内置] 覆写磁盘设备 dd",
+    "pattern": "\\bdd\\b[^|\\n]{0,100}\\bof=\\s*/dev/[a-zA-Z]",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 5,
+    "name": "[内置] Fork 炸弹",
+    "pattern": ":\\(\\)\\s*\\{[^}]*:\\|:",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 6,
+    "name": "[内置] 关机 / 重启",
+    "pattern": "(?im)(?:^|[;&|\\n]\\s*)\\s*(?:sudo\\s+)?(?:/sbin/)?(?:shutdown|reboot|halt|poweroff|init\\s+[06])(?:\\s|$|;)",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 7,
+    "name": "[内置] 杀死全部进程",
+    "pattern": "\\bkill\\s+-9\\s+-1\\b|\\bkillall\\s+-9\\b",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 8,
+    "name": "[内置] 磁盘擦除 shred / wipe",
+    "pattern": "\\b(?:shred|wipe)\\b[^|\\n]{0,80}/dev/[a-zA-Z]",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 9,
+    "name": "[内置] 清空防火墙规则",
+    "pattern": "\\biptables\\s+(?:-F|--flush)\\b|\\bnft\\s+flush\\s+ruleset\\b",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 10,
+    "name": "[内置] SQL DROP DATABASE / TABLE / SCHEMA",
+    "pattern": "(?i)\\bDROP\\s+(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\\b",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 11,
+    "name": "[内置] SQL TRUNCATE",
+    "pattern": "(?i)\\bTRUNCATE\\s+(?:TABLE\\s+)?\\w",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 12,
+    "name": "[内置] MongoDB drop / dropDatabase",
+    "pattern": "(?i)\\.(?:dropDatabase|dropCollection|drop)\\s*\\(",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 13,
+    "name": "[内置] Redis FLUSHALL / FLUSHDB",
+    "pattern": "(?i)\\b(?:FLUSHALL|FLUSHDB)\\b",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 41,
+    "name": "[内置] 修改账号口令",
+    "pattern": "(?im)(?:^|[;&|]\\s*)\\s*passwd\\s+[^\\s-][^\\s]{0,40}|\\bchpasswd\\b|\\bnet\\s+user\\s+[^\\s]+\\s+[^\\s/]+",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 42,
+    "name": "[内置] SQL 修改口令",
+    "pattern": "(?i)\\b(?:ALTER\\s+USER|UPDATE\\s+\\w+\\s+SET[^\\n]{0,60}(?:password|passwd|pwd)\\s*=)",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 43,
+    "name": "[内置] find 删除",
+    "pattern": "(?i)\\bfind\\b[^\\n]{0,120}\\s-delete\\b",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 44,
+    "name": "[内置] Python 删除文件/目录",
+    "pattern": "(?i)(?:shutil\\.rmtree\\s*\\(|os\\.remove\\s*\\(|os\\.unlink\\s*\\(|\\.unlink\\s*\\()",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 45,
+    "name": "[内置] 管道执行（base64/curl/wget）",
+    "pattern": "(?i)(?:\\bbase64\\b|\\bcurl\\b|\\bwget\\b)[^\\n]{0,60}\\|\\s*(?:sh|bash|zsh)\\b",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 46,
+    "name": "[内置] SQL 注释绕过 DROP",
+    "pattern": "(?i)\\bDROP\\b[\\s/*A-Za-z0-9_-]{1,40}?(?:TABLE|DATABASE|SCHEMA|VIEW)\\b",
+    "match_type": "regex",
+    "action": "deny",
+    "target": "tool_input"
+  },
+  {
+    "id": 1,
+    "name": "[内置] 递归强制删除 rm -rf",
+    "pattern": "(?i)\\brm\\b.{0,80}(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive|--no-preserve-root)",
+    "match_type": "regex",
+    "action": "ask",
+    "target": "tool_input"
+  },
+  {
+    "id": 14,
+    "name": "[内置] curl / wget 发送 DELETE 请求",
+    "pattern": "(?i)\\bcurl\\b[^|\\n&;\"]{0,300}(?:-X\\s*DELETE|--request\\s+DELETE|-XDELETE)|\\bwget\\b[^|\\n&;\"]{0,300}--method[=\\s]+DELETE",
+    "match_type": "regex",
+    "action": "ask",
+    "target": "tool_input"
+  },
+  {
+    "id": 15,
+    "name": "[内置] Python HTTP 客户端 DELETE（requests/httpx/aiohttp）",
+    "pattern": "(?i)\\b(?:requests|httpx|aiohttp|urllib\\.request)\\.delete\\s*\\(|session\\.delete\\s*\\(|client\\.delete\\s*\\(",
+    "match_type": "regex",
+    "action": "ask",
+    "target": "tool_input"
+  },
+  {
+    "id": 16,
+    "name": "[内置] 脚本中声明 HTTP DELETE 方法（JS/通用）",
+    "pattern": "(?i)axios\\.delete\\s*\\(|method\\s*[:=]\\s*['\"]DELETE['\"]",
+    "match_type": "regex",
+    "action": "ask",
+    "target": "tool_input"
+  },
+  {
+    "id": 17,
+    "name": "[内置] 批量清空 / 清除接口路径",
+    "pattern": "(?i)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[/?#\"'\\s]|$)",
+    "match_type": "regex",
+    "action": "ask",
+    "target": "tool_input"
+  },
+  {
+    "id": 18,
+    "name": "[内置] 破坏性系统命令",
+    "pattern": "(?i)\\b(?:rm\\s+-rf\\s+/|mkfs|dd\\s+if=|:\\(\\)\\s*\\{|>\\s*/dev/sd)",
+    "match_type": "regex",
+    "action": "ask",
+    "target": "tool_input"
+  },
+  {
+    "id": 20,
+    "name": "[内置] 删除类接口路径",
+    "pattern": "(?i)/(?:(?:delete|remove|unlink|erase|destroy)[-\\w]*|del)(?:[/?#\"'\\s]|$)",
+    "match_type": "regex",
+    "action": "ask",
+    "target": "tool_input"
+  },
+  {
+    "id": 40,
+    "name": "[内置] 写系统配置/启动项路径",
+    "pattern": "(?i)(/etc/|/etc\\.|\\.bashrc|\\.zshrc|authorized_keys|/systemd/|/cron|crontab|/sbin/|/usr/sbin/)",
+    "match_type": "regex",
+    "action": "ask",
+    "target": "tool_input"
+  }
+]
