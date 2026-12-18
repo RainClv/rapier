@@ -4,124 +4,103 @@
 
 ## 1. 定位
 
-RAPIER 是面向安全研究与隔离环境技术验证的 LLM 多 Agent 自主渗透测试工作台。它把一次测试拆成**目标分解、规划、执行、人在环路操舵**四类角色，用两张图组织全部上下文：
+RAPIER 是 LLM 多 Agent 驱动的自主渗透测试与代码审计工作台。它把一次测试拆成目标分解、规划、执行、人在环路操舵四类角色，用两张图组织上下文：
 
-- **全局资产图**：跨任务真值库，保存资产、凭据（加密）与已验证事实。
-- **每任务探索图**：记录 `goal → intent → fact → finding` 的完整血缘链。
+- **全局资产图**：跨任务真值库，保存资产、凭据与已验证事实。
+- **每任务探索图**：记录 `goal → intent → fact → finding` 血缘链。
 
-规划、执行、写回、再唤醒构成闭环。每一步可追溯来源，每个结论需要工件支撑——验证等级由流量绑定、独立复测等工件**派生**，不采信模型自述。平台自保护、出站隔离与证据门控是代码层能力，不依赖提示词自觉。
+规划、执行、写回、再唤醒构成闭环。验证等级由工件派生，不采信模型自述。平台自保护、出站隔离与证据门控是代码层能力。
 
-> 仅用于个人学习、代码研究与本地隔离环境中的技术原理验证，不面向线上系统或未授权目标。
+RAPIER 面向隔离环境中的技术验证与代码研究。
 
 ## 2. 核心能力
 
 | 能力 | 说明 |
 | :--- | :--- |
-| 双图架构 | 全局资产图保存跨任务真值；每任务探索图保存 goal/intent/fact/finding 血缘链，两图通过锚点相连，图变更自动唤醒规划 |
-| 四角色协作 | `goals` 分解目标 → `planner` 唯一生成意图 → `worker ×N` 领单执行并写回 → `mainagent` 提供人在环路操舵 |
-| 事件驱动闭环 | 图变化唤醒 planner，planner 派 intent，worker 以 CAS 领单执行，写回再次唤醒 planner |
-| 共享 todolist | 规划待办按任务常驻，跨轮次推进多步利用链，避免重复与错序 |
-| 证据门控与报告 | finding 必须带证据；流量、截图、复测工件可绑定；支持 Markdown / CSV / DOCX / SARIF 导出 |
-| 过程级复用 | worker 可检索同任务其他 worker 的执行过程，无需等到正式 fact 落库 |
-| 模型池与旁路问答 | 全局配置池支持轮换、熔断与配额恢复；`/btw` 在不打断主流程下做上下文感知追问 |
-| 工具与技能体系 | 内置离线知识库、107 个技能、MCP 客户端；工具调用有拦截、审计与失败归因 |
-| 平台自保护与隔离 | 平台自身地址、环回与云元数据默认拒绝为目标；shell 路径在 `startJob` 唯一收口，可选 Docker 一次性容器 |
-| 跨任务继承 | 来源任务可一键撤销，facts/hints/findings/执行轨迹立即不可继承；关系保留、恢复即重新可见 |
-| 执行权限档位 | safe / scan / active / full 四档，一次切换工具面，与逐条拦截规则取交集 |
-| 双工作台 | 同一单二进制内切换「渗透测试平台」与「代码审计平台」；白盒审计走独立流水线，候选不直接升格 finding |
+| 双图架构 | 全局资产图保存跨任务真值；每任务探索图保存执行血缘 |
+| 四角色协作 | `goals` 分解目标 → `planner` 生成意图 → `worker ×N` 领单执行 → `mainagent` 操舵 |
+| 事件驱动闭环 | 图变更唤醒规划，worker CAS 领单，写回再次唤醒规划 |
+| 共享 todolist | 多步利用链跨轮次常驻 |
+| 证据门控与报告 | finding 必须带证据；支持 Markdown / CSV / DOCX / SARIF / ATT&CK 导出 |
+| 过程级复用 | worker 可检索同任务其他 worker 的执行过程 |
+| 模型池与旁路问答 | 全局池轮换、熔断、配额恢复；`/btw` 不打断主流程 |
+| 工具与技能体系 | 离线知识库、107 个技能目录、MCP 客户端、拦截与审计 |
+| 平台自保护与隔离 | 平台自身地址、环回与云元数据默认拒绝；可选 Docker 执行后端 |
+| 审计关联链 | 默认关闭；开启后按 `task/intent` 关联号串联调用与审批 |
+| 跨任务继承 | 来源任务可撤销，后续任务立即不可继承 |
+| 执行权限档位 | safe / scan / active / full 四档 |
+| 双工作台 | 渗透测试平台与代码审计平台，侧栏一键切换 |
 
 ## 3. 整体架构
 
-```
-                      ┌──────────────────────────────────────┐
-   浏览器 (Next.js)    │  HTTP / SSE  API   :8091             │
-   ─────────────────► │  pkg/server  (Server / Manager / Engine)│
-   /api/* 反代         └──────────┬───────────────────────────┘
-                                  │
-              ┌───────────────────┼────────────────────┐
-              ▼                   ▼                    ▼
-        ┌──────────┐        ┌──────────┐         ┌──────────┐
-        │ planner  │        │ worker×N │         │mainagent │
-        │ 生成意图 │        │ 领单执行 │         │ 人机操舵 │
-        └────┬─────┘        └────┬─────┘         └──────────┘
-             │  intent           │  fact / finding
-             ▼                   ▼
-        ┌────────────────────────────────────┐
-        │  PostgreSQL：唯一权威数据源         │
-        │  任务 / 探索图 / 资产 / finding /   │
-        │  intercept 规则 / 审计 / settings  │
-        └────────────────────────────────────┘
-
-   旁路文件存储 data/：流量代理 :8099 · 证据快照 · 转录 · 会话 · 任务工件
-   知识库：A 轨 embed 四小库（内存） · B 轨 rapier-big.db（外部只读） · 增量情报层（可写）
+```text
+浏览器 (Next.js)
+   │  HTTP / SSE :8091
+   ▼
+pkg/server  (Server / Manager / Engine)
+   │
+   ├── planner / worker×N / mainagent
+   ├── guard / intercept / netguard / execsandbox
+   ├── llmpool / llmrec / provider
+   └── traffic / kb / report / notify / c2 / codeaudit
+   │
+   ▼
+PostgreSQL：任务 / 探索图 / 资产 / finding / 规则 / 审计 / settings
+   │
+   ▼
+data/：流量 SQLite / 证据快照 / 转录 / 会话 / 任务工件
+知识库：A 轨 embed 小库 · B 轨 rapier-big.db · 增量 intel.db
 ```
 
-- 单二进制 `cmd/rapier` 内嵌前端（`-tags embedui`），同时托管 API 与静态页面。
-- PostgreSQL 是唯一权威数据源；`data/` 下的 SQLite 与文件树是旁路存储，不承载权威状态。
-- 流量代理默认监听 `127.0.0.1:8099`，用于录制 HTTP 往来与出站自保护。
-- 代码审计台通过 `/api/audit-tasks`、`/api/audit-reports` 等路由接入同一后端，扫描底座在 `pkg/codeaudit`。
+- 单二进制 `cmd/rapier` 内嵌前端（`-tags embedui`）。
+- PostgreSQL 是唯一权威数据源；`data/` 是旁路文件存储。
+- 流量代理默认监听 `127.0.0.1:8099`。
 
 ## 4. 四角色闭环
 
-一个任务从创建到收官的链路（`cmd/rapier` → `pkg/server` → `pkg/agent` → `pkg/db`）：
+1. **建任务**：`POST /api/tasks` 写 PG 任务行并建探索图存储。
+2. **启动**：`Engine.Run` 标记 running，起 `plannerLoop` 与 N 个 `workerLoop`。
+3. **规划**：planner 在图变化后产出 0..N 个 intent 入 frontier。
+4. **执行**：worker 以 CAS 领一个 open intent，调用工具执行后写回 fact。
+5. **写回 finding**：确认漏洞时通过 `report_finding` 落库，唤醒 planner 进入下一轮。
 
-1. **建任务**：`POST /api/tasks` → `Manager.CreateTaskWithOptions` 写 PG 任务行并建探索图存储 → `Scheduler` 触发引擎。
-2. **启动**：`Engine.Run` 标记任务 running，起 `plannerLoop` 与 N 个 `workerLoop`。
-3. **规划**：planner 在图变化后（debounce 800ms）读路线、查资产、判目标，产出 0..N 个 intent 入 frontier；判定目标已达成则收官。
-4. **执行**：worker 以 CAS 领一个 open intent，注入流量关联、预算、执行档位等 hooks，调用真实工具执行后写回 fact，意图落 done/exhausted/blocked。
-5. **写回 finding**：确认漏洞时 worker 调 `report_finding`（host 注入的 `FindingRecorder`，agent 不自造 finding）落库，当场唤醒 planner，进入下一轮。
-
-`goals` 是一次性目标分解器，识别最终交付目标、抽取操作约束、登记最小资产范围后提交 goals。`mainagent` 只观察并注入 hint 或高优先级意图，不跑自主循环。
+`goals` 是一次性目标分解器；`mainagent` 只观察并注入 hint 或高优先级意图。
 
 ## 5. 双工作台
-
-侧栏顶部常驻工作台切换器，两个工作台共用同一后端、同一套账号与数据：
 
 | 工作台 | 入口 | 流水线 |
 | :--- | :--- | :--- |
 | 渗透测试平台 | `/dashboard`、`/function/*` | 建任务 → 四角色闭环 → 资产 / 漏洞 / 流量取证 → 报告 |
-| 代码审计平台 | `/codeaudit/*` | 发起审计（源码路径 + 内置规则或 Semgrep）→ 扫描进度 → 候选复核 → 审计报告 |
+| 代码审计平台 | `/codeaudit/*` | 发起审计 → 扫描进度 → 候选复核 → 审计报告 |
 
-代码审计的确定性底座只把源码 / SAST 原始输出转成结构化候选清单，不做漏洞判定、不直接写 finding；判定仍走 `report_finding` 闸门，验证等级仍由 proof 流量绑定或独立复测派生。
+代码审计只产候选不判定；判定仍走 `report_finding` 闸门。
 
 ## 6. 安全防线
 
-按层次从外到内：
-
 | 层 | 机制 |
 | :--- | :--- |
-| 目标准入 | `self-target` 自保护：平台自身端口与本机地址默认拒绝；域名即时解析防 DNS rebinding；云元数据链路本地地址拒绝 |
-| 出站隔离 | 流量代理拨号前 `checkEgress` 双层判定，"自身端口永不放开"优先于本地逃生口 |
-| 工具拦截 | `intercept` 规则存 DB，三动作 allow / deny / ask；ask 建 pending 走人工审批；与执行档位取交集 |
-| 执行边界 | safe/scan/active/full 四档控制工具面；可选 Docker 后端把 shell 关进一次性容器 |
-| 调用护栏 | `guard` 每次工具调用前审计 + 拦截评估，调用后做 WAF/403 失败归因，不被 WAF 吓退 |
-| 治理 | 审计链 HMAC 签名、授权凭证、自治档位与抗审批疲劳（默认不改变存量行为） |
-| 会话安全 | 同源校验 + CSRF 防护；初始口令仅本机同源可见 |
+| 目标准入 | 平台自身端口与本机地址默认拒绝；域名即时解析防 DNS rebinding |
+| 出站隔离 | 流量代理拨号前双层判定，自身端口永不放开 |
+| 工具拦截 | intercept 规则 allow / deny / ask；ask 走人工审批 |
+| 执行边界 | safe / scan / active / full 四档；可选 Docker 一次性容器 |
+| 调用护栏 | guard Pre/Post 审计与失败归因 |
+| 全局熔断 | Kill Switch + 爆炸半径上限，fail-closed |
+| 治理 | 审计链 HMAC 签名、授权凭证、自治档位 |
+| 会话安全 | 同源校验 + CSRF 防护 |
 
 ## 7. 数据与知识库
 
-**数据存储**：PostgreSQL 存任务、探索图、资产、findings、intercept 规则、审计、settings 等全部权威状态（schema 86 张表）。`data/` 目录存旁路文件：
-
-- `data/traffic/`：录制报文、截图、SQLite 索引
-- `data/evidence/`：内容寻址的证据快照
-- `data/transcripts/`：LLM 原始会话
-- `data/sessions/`：上下文压缩归档
-- `data/tasks/`：worker 工件
-- `data/kb/big/`：B 轨大库 `rapier-big.db`（1.14GB，只读）+ 增量情报层 `intel.db`（可写）
+**数据存储**：PostgreSQL 存任务、探索图、资产、findings、规则、审计、settings。`data/` 存旁路文件。
 
 **知识库双轨**：
 
-- **A 轨**：embed 进二进制的四张小库（武器库 40803 / Payload 6693 / Nuclei 11096 / MSF 5057）与漏洞索引，全内存倒排，首次加载解压数百毫秒。
-- **B 轨**：外部 `rapier-big.db`，CVE×CPE 约 310 万、CVE 参考约 136 万、OSV 约 172 万，运行期只读打开，按候选目录自动发现（优先 `RAPIER_KB_BIG_DIR`）。
-- **增量情报层**：叠在只读大库上的可写 SQLite，手动或批量导入，查询时增量优先。
+- **A 轨**：embed 进二进制的四张小库与漏洞索引，全内存倒排。
+- **B 轨**：外部 `rapier-big.db`，运行期只读打开。
+- **增量情报层**：叠在只读大库上的可写 SQLite。
 
-详见 [能力 · 知识库](capabilities.md)。
+## 8. 边界
 
-## 8. 边界与取舍
-
-- **不采信模型自述**：验证等级从工件派生，finding 必须挂证据。
-- **不默认打本机**：自保护是代码层硬规则，本地放行需显式开关且永不覆盖自身端口。
-- **不在仓库内建靶场**：目标必须放隔离环境，由调用方负责起容器与网络拓扑。
-- **权威与旁路分离**：PG 是唯一真值源，文件型存储只做取证与加速，不作为状态主库。
-- **候选不等于漏洞**：代码审计只产候选，判定与验证仍走渗透台的证据闸门。
-- **测试代码**：仓库保留回归测试（38 个 `*_test.go`，4 个纳入版本跟踪），以隔离库验证为主。
+- 不采信模型自述：验证等级从工件派生。
+- 不默认打本机：自保护是代码层硬规则。
+- 候选不等于漏洞：代码审计只产候选。
+- 权威与旁路分离：PG 是唯一真值源。

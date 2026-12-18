@@ -121,3 +121,6 @@ audit_hmac.key
 # 运行生成的初始口令，绝不入库
 initial_password
 **/initial_password
+
+# 服务启动 pid 文件
+/rapier.start.pid
