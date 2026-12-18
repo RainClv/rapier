@@ -22,8 +22,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/RainClv/rapier/pkg/db"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // jsAuditMaxBody 是拉取 JS/map 文件的上限（太大则不还原，避免 OOM）。

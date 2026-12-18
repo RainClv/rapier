@@ -2487,3 +2487,8 @@ CREATE TRIGGER trg_audit_reports_upd BEFORE UPDATE ON audit_reports
 -- 计数只增不减（重放 schema 不影响），重置需显式调用 ResetInterceptRuleHits。
 ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS hit_count BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS last_hit_at TIMESTAMPTZ;
+
+-- 规则作用工具白名单：JSON 数组，空数组=对所有工具生效。
+-- 用途：敏感写入路径规则（match_target=tool_input）只对 Write/Edit/MultiEdit
+-- 的目标路径字段生效；作用在 Bash 整条命令上会把「读 /etc/hosts」误判成写配置。
+ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS match_tools JSONB NOT NULL DEFAULT '[]'::jsonb;

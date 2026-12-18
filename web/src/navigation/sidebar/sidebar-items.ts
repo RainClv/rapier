@@ -13,7 +13,6 @@ import {
   type LucideIcon,
   MessagesSquare,
   Plug,
-  RadioTower,
   ScrollText,
   Settings2,
   ShieldAlert,
@@ -81,7 +80,7 @@ export interface NavGroup {
  * 不是为了藏功能，而是让第一屏全部是「作战」动作。
  *
  * 审批独立成一级路由 /system/approvals：审批是高频、有时效压力的动作，
- * 原先和自治档位 / 规则版本 / 治理链一起挤在 8 页签的拦截规则页里，
+ * 原先和自治档位 / 治理链一起挤在 8 页签的拦截规则页里，
  * 用户要穿过 7 个低频页签才能回到待办——这是上一版最大的信息架构错配。
  *
  * 历史路由全部保留：/system/intercept 继续存在（旧 approvals / governance /
@@ -95,7 +94,6 @@ export const sidebarItems: NavGroup[] = [
       { id: "dashboard", title: "总览", url: "/dashboard", icon: LayoutGrid },
       { id: "tasks", title: "任务", url: "/function/tasks", icon: ListChecks },
       { id: "chat", title: "对话", url: "/chat", icon: MessagesSquare },
-      { id: "c2", title: "C2 控制", url: "/function/c2", icon: RadioTower },
     ],
   },
   {

@@ -234,7 +234,7 @@ func (p *openaiProvider) buildBody(req CompletionRequest, stream bool) ([]byte, 
 	}
 	// reasoning_effort also forces reasoning on some models; an explicit
 	// "disabled" must clear it for this request too.
-	reasoningEffort := p.cfg.ReasoningEffort
+	reasoningEffort := effectiveEffort(p.cfg.ReasoningEffort, req.ReasoningEffort)
 	if thinkingDisabled {
 		reasoningEffort = ""
 	}

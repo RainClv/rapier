@@ -35,12 +35,12 @@ import { PostexSessions } from "./postex-sessions";
 import { PostexWebshells } from "./postex-webshells";
 
 // 后渗透工作台：账本是核心，命令回显收证是最关键信号——
-//   态势（工件 0 时给行动召唤）→ 攻击链 → 会话与命令回显 → 操作入口（跳 C2 控制台）
-//   → Webshell 管理 → 账本（立足点/凭据/外带）→ 入口画像（默认折叠）→ 清理。
+//   态势（工件 0 时给行动召唤）→ 攻击链 → 会话与命令回显 → Webshell 管理
+//   → 账本（立足点/凭据/外带）→ 入口画像（默认折叠）→ 清理。
 //
 // 三条不变量不变：自述 unverified / 凭据原文不入库 / 来源撤销即隐藏。
-// 会话句柄与回显工件由 agent 的 postex_* 工具登记；命令可由 worker 实际发出并收证，
-// 或经 C2 控制台（人工审批闸门）下发后自动收证。这里只做账本视图，下发操作集中到 /function/c2。
+// 会话句柄与回显工件由 agent 的 postex_* 工具登记；命令由 worker 实际发出并收证。
+// 这里只做账本视图，展示收证结果。
 
 function expiryClass(expiresAt: string | null) {
   if (!expiresAt) return "text-amber-600";
@@ -151,18 +151,6 @@ export function PostexTab({ taskId }: { taskId: string }) {
     return (
       <Card>
         <CardContent className="text-muted-foreground py-8 text-center text-sm">加载后渗透工作台…</CardContent>
-      </Card>
-    );
-  }
-
-  if (!summary.enabled) {
-    return (
-      <Card>
-        <CardContent className="py-12 text-center">
-          <ShieldOffIcon className="text-muted-foreground mx-auto mb-3 size-8" />
-          <p className="text-sm font-medium">本任务未启用后渗透能力</p>
-          <p className="text-muted-foreground mt-1 text-xs">在系统配置开启「后渗透能力」并选择完整/主动模式后可用</p>
-        </CardContent>
       </Card>
     );
   }

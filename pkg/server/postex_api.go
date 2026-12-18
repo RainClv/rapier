@@ -33,10 +33,6 @@ type PostexSummaryDTO struct {
 	C2Audit *db.C2AuditSummary `json:"c2_audit,omitempty"`
 }
 
-func (s *Server) postexEnabled() bool {
-	return s.m != nil && s.m.pg != nil && s.m.pg.GetBool(settingPostexEnabled, false)
-}
-
 // taskPostexSummary GET /api/tasks/{id}/postex
 func (s *Server) taskPostexSummary(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
@@ -45,10 +41,6 @@ func (s *Server) taskPostexSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := PostexSummaryDTO{Chain: []report.PostExChainNode{}}
-	if !s.postexEnabled() {
-		writeJSON(w, 200, out)
-		return
-	}
 	sum, err := s.m.pg.PostexSummaryForTask(postexTaskID(t))
 	if err != nil {
 		writeErr(w, 500, "postex 汇总失败: "+err.Error())
@@ -87,10 +79,6 @@ func (s *Server) taskPostexFactDetail(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
-		return
-	}
-	if !s.postexEnabled() {
-		writeErr(w, 403, "后渗透能力未启用")
 		return
 	}
 	factID, _ := strconv.ParseInt(r.PathValue("factID"), 10, 64)
@@ -244,10 +232,6 @@ func (s *Server) taskPostexCleanAll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
-	if !s.postexEnabled() {
-		writeJSON(w, 200, map[string]any{"cleaned": 0, "skipped": "postex disabled"})
-		return
-	}
 	rows, err := s.m.pg.ListPostexFootholds(postexTaskID(t), true)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -266,15 +250,11 @@ func (s *Server) taskPostexCleanAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"cleaned": n, "note": "仅登记清理状态，未在目标机执行命令"})
 }
 
-// postexList 是只读列表端点的公共外壳：任务存在 + 能力开启检查。
+// postexList 是只读列表端点的公共外壳：任务存在检查。
 func (s *Server) postexList(w http.ResponseWriter, r *http.Request, fn func(*Task) (any, error)) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
-		return
-	}
-	if !s.postexEnabled() {
-		writeJSON(w, 200, map[string]any{"items": []any{}})
 		return
 	}
 	out, err := fn(t)
@@ -313,10 +293,6 @@ func (s *Server) taskPostexReachable(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
-		return
-	}
-	if !s.postexEnabled() {
-		writeJSON(w, 200, map[string]any{"items": []any{}})
 		return
 	}
 	kind := r.URL.Query().Get("kind")

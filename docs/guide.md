@@ -172,4 +172,4 @@ rapier verify  --from DIR
 
 - `GET /api/health` 返回服务版本与健康状态。
 - 前端 `system/logs`、`system/approvals`、`system/governance` 页面汇总事件、待审批与治理状态。
-- 审计关联链默认关闭，开启后可在报告与日志中按 `task/intent` 关联号核对篡改。
+- 侧栏顶部可切换工作台：渗透测试平台（`/dashboard`）与代码审计平台（`/codeaudit`）；代码审计的源码路径须在服务端可读，扫描规则随二进制离线发布。

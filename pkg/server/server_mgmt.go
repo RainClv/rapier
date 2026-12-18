@@ -22,11 +22,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/RainClv/rapier/pkg/agent"
-	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/internal/norma/llm"
 	"github.com/RainClv/rapier/internal/norma/skill"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
+	"github.com/RainClv/rapier/pkg/agent"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // validSkillName checks the agentskills.io name constraints, widened so a skill can
@@ -359,7 +359,6 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		MaxTurns         *int  `json:"max_turns"`
 		RunSeconds       *int  `json:"run_seconds"`
-		WebSearch        *bool `json:"web_search"`
 		InteractiveShell *bool `json:"interactive_shell"`
 		// llm_profile_id 三态:字段缺省=不动;显式 null=解绑(跟随任务/全局);数字=绑定该 profile。
 		LLMProfileID json.RawMessage `json:"llm_profile_id"`
@@ -407,12 +406,6 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 			rs = 0
 		}
 		if err := pg.SetAgentRunSeconds(a.Key, rs); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.WebSearch != nil {
-		if err := pg.SetAgentWebSearch(a.Key, *req.WebSearch); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

@@ -293,11 +293,13 @@ func signJWT(key []byte, username string, mustChange bool) (string, error) {
 // 都视为无效。
 func (s *Server) verifyJWT(tokenStr string, key []byte) (*authClaims, bool) {
 	t, err := jwt.ParseWithClaims(tokenStr, &authClaims{}, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method")
+		// 只接受 HS256：签发端固定 HS256，校验端若放行 HS384/HS512 等任意
+		// HMAC 算法，等于给算法混淆留口子。
+		if t.Method != jwt.SigningMethodHS256 {
+			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
 		}
 		return key, nil
-	})
+	}, jwt.WithValidMethods([]string{"HS256"}))
 	if err != nil || !t.Valid {
 		return nil, false
 	}
@@ -363,9 +365,17 @@ func tokenRevoked(claims *authClaims, revokeBefore int64, revokedJti string) boo
 // extractToken reads the JWT from Authorization: Bearer header,
 // rapier_token cookie, or ?token= query param (SSE/EventSource endpoints ONLY).
 //
-// ?token= 只允许出现在无法设置自定义头的事件流端点（路径以 /events 或 /stream
-// 结尾）。若对所有 API 生效，任意 GET 接口都能用 URL 传 token，JWT 会进入反向
-// 代理访问日志、浏览器历史与 Referer，等于把 7 天有效的管理员凭据散播出去。
+// ?token= 只允许出现在无法设置自定义头的 SSE 端点（EventSource 不能带 header）。
+// 这里用【精确路径白名单】而非 "/events" / "/stream" 后缀模糊匹配：后者会让
+// /api/governance/events 这类普通 JSON 接口也接受 URL token，而治理事件是敏感数据，
+// JWT 一旦进代理访问日志/浏览器历史/Referer 就等于散播 7 天有效的管理员凭据。
+var queryTokenEndpoints = map[string]bool{
+	"/api/exploration/activity/stream": true,
+	"/api/update/stream":               true,
+	"/api/logs/stream":                 true,
+	// /api/side-questions/{requestID}/events 是模板路径，单独按前缀判定。
+}
+
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
@@ -374,7 +384,7 @@ func extractToken(r *http.Request) string {
 		return c.Value
 	}
 	p := r.URL.Path
-	if strings.HasSuffix(p, "/events") || strings.HasSuffix(p, "/stream") {
+	if queryTokenEndpoints[p] || (strings.HasPrefix(p, "/api/side-questions/") && strings.HasSuffix(p, "/events")) {
 		return r.URL.Query().Get("token")
 	}
 	return ""

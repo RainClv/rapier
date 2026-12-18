@@ -126,6 +126,7 @@ const COLUMN_DEFAULTS: Record<string, number> = {
   task: 60,
   worker: 90,
   profile: 100,
+  model: 240,
   latency: 70,
   tokens: 90,
   status: 60,
@@ -443,7 +444,7 @@ export function LLMRecordsTab({ embedded = false }: { embedded?: boolean } = {})
                 <col style={{ width: cols.widths.task }} />
                 <col style={{ width: cols.widths.worker }} />
                 <col style={{ width: cols.widths.profile }} />
-                <col />
+                <col style={{ width: cols.widths.model }} />
                 <col style={{ width: cols.widths.latency }} />
                 <col style={{ width: cols.widths.tokens }} />
                 <col style={{ width: cols.widths.status }} />
@@ -466,7 +467,10 @@ export function LLMRecordsTab({ embedded = false }: { embedded?: boolean } = {})
                     Profile
                     {resizer("profile", "Profile")}
                   </TableHead>
-                  <TableHead className="min-w-40">Model</TableHead>
+                  <TableHead className="relative" data-column-key="model">
+                    Model
+                    {resizer("model", "Model")}
+                  </TableHead>
                   <TableHead className="relative">
                     延迟
                     {resizer("latency", "延迟")}

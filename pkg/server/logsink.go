@@ -192,6 +192,37 @@ func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64
 	return lines, cursor
 }
 
+// removeByDBID removes ring entries whose DBID is in the set. Entries with
+// DBID==0 (not yet persisted) are kept. Returns how many were removed.
+func (s *logSinkT) removeByDBID(ids map[int64]bool) int {
+	if len(ids) == 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.ring[:0]
+	removed := 0
+	for _, l := range s.ring {
+		if l.DBID != 0 && ids[l.DBID] {
+			removed++
+			continue
+		}
+		kept = append(kept, l)
+	}
+	s.ring = kept
+	return removed
+}
+
+// clear removes every entry currently in the ring. Live SSE subscribers stay
+// connected and will receive new lines; only history is cleared.
+func (s *logSinkT) clear() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.ring)
+	s.ring = nil
+	return n
+}
+
 func (s *logSinkT) subscribe() (<-chan LogLine, func()) {
 	ch := make(chan LogLine, 256)
 	s.mu.Lock()

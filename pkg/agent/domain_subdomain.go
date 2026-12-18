@@ -29,7 +29,7 @@ import (
 //     保留 RFC1918 内网段——内网授权测试的目标就在那里）。
 //
 // 出网：DNS 查询走 dnsx 的公共 resolver（UDP 53），不经记录代理、不产生 HTTP
-// 流量留痕——这与 web_search 的 DeepSeek 源同类，是查询层而非目标探测。
+// 流量留痕——它是查询层而非目标探测。
 
 const (
 	subEnumDefaultLimit = 200

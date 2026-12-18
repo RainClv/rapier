@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -35,16 +36,20 @@ import (
 
 // Record is one line of a JSONL transcript.
 type Record struct {
-	UUID        string            `json:"uuid"`
-	ParentUUID  string            `json:"parent_uuid,omitempty"`
-	SessionID   string            `json:"session_id"`
-	AgentID     string            `json:"agent_id,omitempty"`
-	IsSidechain bool              `json:"is_sidechain,omitempty"`
-	Timestamp   string            `json:"timestamp"`
-	Type        string            `json:"type"` // "message" | "boundary"
-	Message     *llm.Message      `json:"message,omitempty"`
-	Usage       *llm.Usage        `json:"usage,omitempty"`    // assistant turns only
-	Boundary    *llm.BoundaryMeta `json:"boundary,omitempty"` // Type=="boundary"
+	UUID        string `json:"uuid"`
+	ParentUUID  string `json:"parent_uuid,omitempty"`
+	SessionID   string `json:"session_id"`
+	AgentID     string `json:"agent_id,omitempty"`
+	IsSidechain bool   `json:"is_sidechain,omitempty"`
+	// WriterID tags which Writer instance produced the record. Rollback uses
+	// it to remove only this writer's tail records and leave interleaved
+	// records from other writers intact. Optional: older records lack it.
+	WriterID  string            `json:"writer_id,omitempty"`
+	Timestamp string            `json:"timestamp"`
+	Type      string            `json:"type"` // "message" | "boundary"
+	Message   *llm.Message      `json:"message,omitempty"`
+	Usage     *llm.Usage        `json:"usage,omitempty"`    // assistant turns only
+	Boundary  *llm.BoundaryMeta `json:"boundary,omitempty"` // Type=="boundary"
 }
 
 // Store is a directory of session transcripts.
@@ -167,6 +172,16 @@ type Writer struct {
 	last string
 	now  func() time.Time
 	err  error
+
+	// rollbackMu serializes Snapshot/Rollback against each other and against
+	// this writer's own appends: a record written while a rollback is in
+	// flight must not land in the truncated region. Lock order is always
+	// rollbackMu -> mu -> store.mu.
+	rollbackMu sync.Mutex
+	// own is the id this writer stamps on every record. Rollback removes
+	// only records carrying this id; a second Writer on the same file has a
+	// different id and counts as external.
+	own string
 }
 
 // NewWriter returns a Writer for a fresh transcript file. agentID == "" writes
@@ -179,6 +194,7 @@ func (s *Store) NewWriter(sessionID, agentID string) *Writer {
 		w.path = s.AgentPath(sessionID, agentID)
 		w.isSidechain = true
 	}
+	w.own = newID()
 	return w
 }
 
@@ -197,12 +213,189 @@ func (w *Writer) Err() error {
 	return w.err
 }
 
+// WriterSnapshot captures the append position and parent-link state of a
+// Writer at the start of a turn, so records written by an aborted turn can be
+// removed and the chain pointer restored.
+type WriterSnapshot struct {
+	offset int64
+	last   string
+	err    error
+}
+
+// Snapshot records the current transcript file size and parent link.
+func (w *Writer) Snapshot() WriterSnapshot {
+	w.rollbackMu.Lock()
+	defer w.rollbackMu.Unlock()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	snap := WriterSnapshot{last: w.last, err: w.err}
+	if fi, err := os.Stat(w.path); err == nil {
+		snap.offset = fi.Size()
+	}
+	return snap
+}
+
+// Rollback removes the records THIS writer appended since snap, and restores
+// the parent link. It scans the file tail after snap and drops every record
+// carrying this writer's id; records from other writers are preserved and
+// re-parented onto the nearest surviving predecessor. The rewrite is atomic
+// (temp file + rename), so a crash never leaves a half-written transcript.
+func (w *Writer) Rollback(snap WriterSnapshot) {
+	w.rollbackMu.Lock()
+	defer w.rollbackMu.Unlock()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.store.mu.Lock()
+	defer w.store.mu.Unlock()
+	w.truncateOwnTail(snap)
+	// w.last is set by truncateOwnTail: snap.last when nothing external
+	// survived, or the last surviving record when external records remain.
+	w.err = snap.err
+}
+
+// truncateOwnTail removes the records this writer appended after snap, wherever
+// they sit in the tail. Records written by other writers stay; if one of them
+// was parented to a dropped record its ParentUUID is re-pointed at the nearest
+// surviving predecessor so the chain stays walkable. The rewrite is atomic
+// (temp file + rename) so a crash never leaves a half-written transcript.
+func (w *Writer) truncateOwnTail(snap WriterSnapshot) {
+	snapOffset := snap.offset
+	f, err := os.Open(w.path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() <= snapOffset {
+		return
+	}
+	// Only read the tail: transcripts can hold very large tool results, and
+	// loading the whole file on every aborted turn is wasteful.
+	tail, err := io.ReadAll(io.NewSectionReader(f, snapOffset, fi.Size()-snapOffset))
+	if err != nil {
+		return
+	}
+	lines := splitLines(tail)
+	if len(lines) == 0 {
+		return
+	}
+	type tailRec struct {
+		raw []byte
+		rec Record
+		ok  bool // json.Unmarshal succeeded; only then may ParentUUID be rewritten
+	}
+	recs := make([]tailRec, 0, len(lines))
+	dropped := false
+	for _, line := range lines {
+		var r Record
+		if err := json.Unmarshal(line, &r); err != nil {
+			// Corrupt line: keep verbatim, never re-marshal it.
+			recs = append(recs, tailRec{raw: line})
+			continue
+		}
+		if w.isOwnRecord(r) {
+			dropped = true
+			continue
+		}
+		recs = append(recs, tailRec{raw: line, rec: r, ok: true})
+	}
+	if !dropped {
+		return
+	}
+	w.last = snap.last
+	if len(recs) == 0 {
+		if snapOffset == 0 {
+			_ = os.Remove(w.path)
+		} else {
+			_ = os.Truncate(w.path, snapOffset)
+		}
+		return
+	}
+	// Re-chain the surviving external records so none points at a dropped UUID.
+	// The writer's own chain pointer moves to the surviving tail, so the next
+	// record it appends parents on the last kept record (the external one),
+	// not on a UUID that no longer exists on disk.
+	lastKept := snap.last
+	tmp, err := os.CreateTemp(filepath.Dir(w.path), ".transcript-rollback-*")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	// Stream the untouched prefix straight from the source file instead of
+	// buffering it in memory alongside the tail.
+	if _, err := io.CopyN(tmp, f, snapOffset); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	for i := range recs {
+		r := recs[i]
+		if r.ok && r.rec.ParentUUID != lastKept {
+			r.rec.ParentUUID = lastKept
+			if b, merr := json.Marshal(r.rec); merr == nil {
+				r.raw = b
+			}
+		}
+		if _, err := tmp.Write(r.raw); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return
+		}
+		if _, err := tmp.Write([]byte{'\n'}); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return
+		}
+		if r.ok {
+			lastKept = r.rec.UUID
+		}
+	}
+	if lastKept != snap.last {
+		w.last = lastKept
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, w.path); err != nil {
+		_ = os.Remove(tmpName)
+	}
+}
+
+// splitLines returns the non-empty lines of b without their trailing newline.
+func splitLines(b []byte) [][]byte {
+	var out [][]byte
+	start := 0
+	for i := 0; i < len(b); i++ {
+		if b[i] == '\n' {
+			if i > start {
+				out = append(out, b[start:i])
+			}
+			start = i + 1
+		}
+	}
+	if start < len(b) {
+		out = append(out, b[start:])
+	}
+	return out
+}
+
+// isOwnRecord reports whether r was written by this Writer instance. Records
+// written before this feature existed carry no marker and are treated as
+// external (never truncated), which is the conservative choice.
+func (w *Writer) isOwnRecord(r Record) bool {
+	return r.WriterID != "" && r.WriterID == w.own
+}
+
 func (w *Writer) write(r Record) {
+	w.rollbackMu.Lock()
+	defer w.rollbackMu.Unlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	r.SessionID = w.sessionID
 	r.AgentID = w.agentID
 	r.IsSidechain = w.isSidechain
+	r.WriterID = w.own
 	r.UUID = newID()
 	r.ParentUUID = w.last
 	r.Timestamp = w.now().UTC().Format(time.RFC3339Nano)

@@ -3,25 +3,17 @@
 import * as React from "react";
 
 import {
-  BotIcon,
-  CheckCircle2Icon,
   CoinsIcon,
   CpuIcon,
   DatabaseIcon,
-  FileCheck2Icon,
-  FootprintsIcon,
   GaugeIcon,
   HardDriveIcon,
   InfoIcon,
-  LinkIcon,
   Minimize2Icon,
   NetworkIcon,
   PaletteIcon,
   RefreshCwIcon,
-  SearchIcon,
-  ShieldAlertIcon,
   ShieldIcon,
-  XCircleIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -36,16 +28,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
-import type {
-  AuditChainResult,
-  AuditOrphanReport,
-  AuditVerifyResult,
-  GlobalGuardStatus,
-  NoaCompactionSession,
-  NoaCompactionStats,
-  Settings,
-  Task,
-} from "@/lib/types";
+import type { NoaCompactionSession, NoaCompactionStats, Settings } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { UpdateCard } from "./_components/update-card";
@@ -54,12 +37,20 @@ import { UpdateCard } from "./_components/update-card";
 const SETTINGS_SECTIONS = [
   { id: "appearance", label: "外观与主题", icon: PaletteIcon },
   { id: "network", label: "出网与网络", icon: NetworkIcon },
-  { id: "agent-behavior", label: "Agent 行为", icon: BotIcon },
   { id: "run-params", label: "运行参数", icon: GaugeIcon },
   { id: "storage", label: "数据与存储", icon: DatabaseIcon },
   { id: "compaction-board", label: "压缩看板", icon: CpuIcon },
   { id: "overview", label: "版本更新", icon: InfoIcon },
 ];
+
+/** 代理地址是否带 user:pass 认证（用于状态摘要，不解析口令本身）。 */
+function hasProxyAuth(value: string): boolean {
+  try {
+    return !!new URL(value).username;
+  } catch {
+    return value.includes("@");
+  }
+}
 
 /** 卡片内的一行「标签 + 控件」，把来源 / 代理 / Key / 测试压成紧凑子行。 */
 function SettingLine({ label, children, hint }: { label: string; children: React.ReactNode; hint?: React.ReactNode }) {
@@ -75,20 +66,10 @@ function SettingLine({ label, children, hint }: { label: string; children: React
 }
 
 export default function SystemSettingsPage() {
-  const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(false);
-  const [postexEnabled, setPostexEnabled] = React.useState(false);
-  const [webSearch, setWebSearch] = React.useState(false);
-  const [backend, setBackend] = React.useState("ddgs");
-  const [braveKeySet, setBraveKeySet] = React.useState(false);
-  const [braveKeyInput, setBraveKeyInput] = React.useState("");
-  const [tavilyKeySet, setTavilyKeySet] = React.useState(false);
-  const [tavilyKeyInput, setTavilyKeyInput] = React.useState("");
-  const [savingTavilyKey, setSavingTavilyKey] = React.useState(false);
-  const [proxyInput, setProxyInput] = React.useState("");
-  const [savingProxy, setSavingProxy] = React.useState(false);
   const [globalProxyInput, setGlobalProxyInput] = React.useState("");
+  const [globalProxyEnabled, setGlobalProxyEnabled] = React.useState(true);
   const [savingGlobalProxy, setSavingGlobalProxy] = React.useState(false);
-  const [testing, setTesting] = React.useState(false);
+  const [savingGlobalProxyEnabled, setSavingGlobalProxyEnabled] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [reloadToken, setReloadToken] = React.useState(0);
@@ -102,8 +83,6 @@ export default function SystemSettingsPage() {
     return () => clearInterval(t);
   }, []);
   const [patchSaving, setPatchSaving] = React.useState(false);
-  const [saving, setSaving] = React.useState(false);
-  const [savingKey, setSavingKey] = React.useState(false);
   const [workers, setWorkers] = React.useState("3");
   const [savingWorkers, setSavingWorkers] = React.useState(false);
   // 任务级 token 预算（input+output 合计，0=不限；不依赖价格表）。
@@ -133,25 +112,6 @@ export default function SystemSettingsPage() {
   const [trafficIndexDays, setTrafficIndexDays] = React.useState(30);
   const [activityDays, setActivityDays] = React.useState(30);
   const [storageSweeping, setStorageSweeping] = React.useState(false);
-  // P0-2 全局护栏：开关与预算走 settings patch；熔断/解除走独立 API，
-  // 因为它们会改持久状态并暂停在途任务，不能用普通保存的形状表达。
-  const [killSwitchOn, setKillSwitchOn] = React.useState(false);
-  const [blastHighRisk, setBlastHighRisk] = React.useState("0");
-  const [blastOutbound, setBlastOutbound] = React.useState("0");
-  const [blastSeconds, setBlastSeconds] = React.useState("0");
-  const [savingGuard, setSavingGuard] = React.useState(false);
-  const [guard, setGuard] = React.useState<GlobalGuardStatus | null>(null);
-  // P1-1 审计关联链：纯开关，落 settings；开启后新 run 才写链，存量数据不受影响。
-  const [auditChainOn, setAuditChainOn] = React.useState(false);
-  const [savingAuditChain, setSavingAuditChain] = React.useState(false);
-  // 审计链只读核验：任务选择 + 链校验 / 孤儿对账 / 事件表（并入本卡片，不独立成页）。
-  const [auditTasks, setAuditTasks] = React.useState<Task[]>([]);
-  const [auditTaskID, setAuditTaskID] = React.useState("");
-  const [auditWindow, setAuditWindow] = React.useState(300);
-  const [auditVerify, setAuditVerify] = React.useState<AuditVerifyResult | null>(null);
-  const [auditOrphans, setAuditOrphans] = React.useState<AuditOrphanReport | null>(null);
-  const [auditChainResult, setAuditChainResult] = React.useState<AuditChainResult | null>(null);
-  const [auditRunning, setAuditRunning] = React.useState(false);
 
   // 版式层状态：顶部 Tab 切换分组面板；各卡片就地保存，不再有全局搜索/保存全部。
   const [activeTab, setActiveTab] = React.useState<string>(() => {
@@ -175,22 +135,12 @@ export default function SystemSettingsPage() {
 
   const apply = React.useCallback((s: Settings) => {
     setLoadError(null);
-    setAgentTrafficBinding(!!s.agent_traffic_binding);
-    setPostexEnabled(!!s.postex_enabled);
-    setWebSearch(!!s.web_search_enabled);
-    setBackend(s.web_search_backend || "ddgs");
-    setBraveKeySet(!!s.brave_key_set);
-    setTavilyKeySet(!!s.tavily_key_set);
-    setProxyInput(s.web_search_proxy ?? "");
-    setGlobalProxyInput(s.global_proxy ?? "");
+    // 输入框回填已保存的地址（不受开关影响），开关状态单独读。
+    setGlobalProxyInput(s.global_proxy_configured ?? s.global_proxy ?? "");
+    setGlobalProxyEnabled(s.global_proxy_enabled ?? true);
     setWorkers(String(s.workers ?? 3));
     setTokenLimit(String(s.task_token_limit ?? 0));
     setCoverageTolerance(String(s.coverage_unknown_tolerance ?? 0));
-    setKillSwitchOn(!!s.kill_switch_enabled);
-    setBlastHighRisk(String(s.blast_high_risk_calls ?? 0));
-    setBlastOutbound(String(s.blast_outbound_requests ?? 0));
-    setBlastSeconds(String(s.blast_outbound_seconds ?? 0));
-    setAuditChainOn(!!s.audit_chain_enabled);
     setNoaCompaction(!!s.noa_compaction);
     setNoaTTL(s.noa_archive_ttl_days ?? 0);
     setNoaKeep(s.noa_archive_keep_days ?? 14);
@@ -212,7 +162,7 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success("已保存并发工作 agent 数（对之后启动的任务生效）");
       })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
       .finally(() => setSavingWorkers(false));
   };
 
@@ -229,14 +179,14 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success(n > 0 ? "已保存 token 预算（对之后启动的任务生效）" : "已关闭 token 预算");
       })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
       .finally(() => setSavingTokenLimit(false));
   };
 
   const saveCoverageTolerance = () => {
     const n = Number(coverageTolerance);
     if (!Number.isInteger(n) || n < 0 || n > 50) {
-        toast.error("宽限数须是 0–50 的整数（0=全查清）");
+      toast.error("宽限数须是 0–50 的整数（0=全查清）");
       return;
     }
     setSavingCoverageTolerance(true);
@@ -246,118 +196,8 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success(n > 0 ? `已保存：剩 ${n} 个没查清也能收工` : "已恢复：全部查清才收工");
       })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
       .finally(() => setSavingCoverageTolerance(false));
-  };
-
-  const refreshGuard = React.useCallback(() => {
-    api
-      .globalGuard()
-      .then(setGuard)
-      .catch(() => setGuard(null));
-  }, []);
-
-  React.useEffect(() => {
-    refreshGuard();
-  }, [refreshGuard]);
-
-  const saveGuard = () => {
-    const high = Number(blastHighRisk);
-    const out = Number(blastOutbound);
-    const sec = Number(blastSeconds);
-    if (![high, out].every((n) => Number.isInteger(n) && n >= 0) || !Number.isFinite(sec) || sec < 0) {
-      toast.error("三项上限都必须是非负数（0 表示不限）");
-      return;
-    }
-    setSavingGuard(true);
-    api
-      .setSettings({
-        kill_switch_enabled: killSwitchOn,
-        blast_high_risk_calls: high,
-        blast_outbound_requests: out,
-        blast_outbound_seconds: sec,
-      })
-      .then((s) => {
-        apply(s);
-        refreshGuard();
-        toast.success(killSwitchOn ? "已保存全局护栏配置" : "已关闭全局护栏");
-      })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
-      .finally(() => setSavingGuard(false));
-  };
-
-  const saveAuditChain = () => {
-    setSavingAuditChain(true);
-    api
-      .setSettings({ audit_chain_enabled: auditChainOn })
-      .then((s) => {
-        apply(s);
-        toast.success(auditChainOn ? "已开启审计关联链（对之后启动的 run 生效）" : "已关闭审计关联链");
-      })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
-      .finally(() => setSavingAuditChain(false));
-  };
-
-  // 审计核验：任务列表按需装载；三个只读端点并发查询。
-  React.useEffect(() => {
-    api
-      .tasks()
-      .then((r) => {
-        setAuditTasks(r.tasks);
-        setAuditTaskID((cur) => cur || (r.tasks[0] ? String(r.tasks[0].id) : ""));
-      })
-      .catch(() => {
-        // 审计核验是次要功能，任务列表装载失败不打扰主配置流程。
-      });
-  }, []);
-
-  const runAudit = React.useCallback(async () => {
-    if (!auditTaskID) {
-      toast.error("请先选择一个任务");
-      return;
-    }
-    setAuditRunning(true);
-    setAuditVerify(null);
-    setAuditOrphans(null);
-    setAuditChainResult(null);
-    // 三个只读端点彼此独立：一个失败不该把另外两项也抹掉（原来用 Promise.all，
-    // 任一 reject 就全丢，排查时看不到已成功返回的链完整性/事件）。
-    const [v, o, c] = await Promise.allSettled([
-      api.auditVerify(auditTaskID),
-      api.auditOrphans(auditTaskID, auditWindow),
-      api.auditChain(auditTaskID, 200),
-    ]);
-    if (v.status === "fulfilled") setAuditVerify(v.value);
-    if (o.status === "fulfilled") setAuditOrphans(o.value);
-    if (c.status === "fulfilled") setAuditChainResult(c.value);
-    const results = [
-      { name: "链完整性", r: v },
-      { name: "孤儿对账", r: o },
-      { name: "链事件", r: c },
-    ] as const;
-    const failed = results.filter((x) => x.r.status === "rejected");
-    if (failed.length) {
-      const detail = failed
-        .map(
-          (x) =>
-            `${x.name}: ${(x.r as PromiseRejectedResult).reason instanceof Error ? (x.r as PromiseRejectedResult).reason.message : "未知错误"}`,
-        )
-        .join("；");
-      toast.error(`审计核验部分失败：${detail}`);
-    }
-    setAuditRunning(false);
-  }, [auditTaskID, auditWindow]);
-
-  const changeGuard = (trip: boolean) => {
-    setSavingGuard(true);
-    const call = trip ? api.tripGlobalGuard("管理员手动熔断") : api.resetGlobalGuard();
-    call
-      .then((g) => {
-        setGuard(g);
-        toast.success(trip ? "已熔断：所有新动作被拒，在途任务已暂停" : "已解除熔断并清零计数；任务需手动恢复");
-      })
-      .catch((e) => toast.error("操作失败：" + (e as Error).message))
-      .finally(() => setSavingGuard(false));
   };
 
   const ready = !loading && !loadError;
@@ -427,38 +267,6 @@ export default function SystemSettingsPage() {
       <div className="text-sm font-medium tabular-nums">{value}</div>
     </div>
   );
-
-  const toggleAgentTrafficBinding = (v: boolean) => {
-    setAgentTrafficBinding(v);
-    setSaving(true);
-    api
-      .setSettings({ agent_traffic_binding: v })
-      .then((s) => {
-        apply(s);
-        toast.success(v ? "已开启 Agent 自动绑定流量" : "已关闭 Agent 自动绑定流量");
-      })
-      .catch((e) => {
-        setAgentTrafficBinding(!v);
-        toast.error(`保存失败：${(e as Error).message}`);
-      })
-      .finally(() => setSaving(false));
-  };
-
-  const togglePostexEnabled = (v: boolean) => {
-    setPostexEnabled(v);
-    setSaving(true);
-    api
-      .setSettings({ postex_enabled: v })
-      .then((s) => {
-        apply(s);
-        toast.success(v ? "已开启后渗透能力" : "已关闭后渗透能力");
-      })
-      .catch((e) => {
-        setPostexEnabled(!v);
-        toast.error(`保存失败：${(e as Error).message}`);
-      })
-      .finally(() => setSaving(false));
-  };
 
   const toggleNoaCompaction = (v: boolean) => {
     setNoaCompaction(v); // optimistic
@@ -612,99 +420,56 @@ export default function SystemSettingsPage() {
       .finally(() => setStorageSweeping(false));
   };
 
-  // Persist a web-search patch (enable and/or backend). Optimistic with refetch.
-  const saveWebSearch = (patch: Partial<Settings>) => {
-    setSaving(true);
-    api
-      .setSettings(patch)
-      .then((s) => {
-        apply(s);
-        toast.success("已保存网络搜索配置");
-      })
-      .catch((e) => {
-        toast.error("保存失败：" + (e as Error).message);
-        api
-          .settings()
-          .then(apply)
-          .catch(() => undefined);
-      })
-      .finally(() => setSaving(false));
-  };
-
-  const saveBraveKey = () => {
-    setSavingKey(true);
-    api
-      .setSettings({ brave_search_api_key: braveKeyInput })
-      .then((s) => {
-        apply(s);
-        setBraveKeyInput("");
-        toast.success("已保存 Brave API Key");
-      })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
-      .finally(() => setSavingKey(false));
-  };
-
-  const saveTavilyKey = () => {
-    setSavingTavilyKey(true);
-    api
-      .setSettings({ tavily_search_api_key: tavilyKeyInput })
-      .then((s) => {
-        apply(s);
-        setTavilyKeyInput("");
-        toast.success("已保存 Tavily API Key");
-      })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
-      .finally(() => setSavingTavilyKey(false));
-  };
-
-  const saveProxy = () => {
-    setSavingProxy(true);
-    api
-      .setSettings({ web_search_proxy: proxyInput.trim() })
-      .then((s) => {
-        apply(s);
-        toast.success(proxyInput.trim() ? "已保存出口代理" : "已清除出口代理（改为直连）");
-      })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
-      .finally(() => setSavingProxy(false));
-  };
-
   const saveGlobalProxy = () => {
     setSavingGlobalProxy(true);
     api
       .setSettings({ global_proxy: globalProxyInput.trim() })
       .then((s) => {
         apply(s);
-        toast.success(globalProxyInput.trim() ? "已保存全局代理" : "已清除全局代理（改为直连）");
+        toast.success(globalProxyInput.trim() ? "已保存全局代理地址" : "已清除全局代理地址（改为直连）");
       })
-      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
       .finally(() => setSavingGlobalProxy(false));
   };
 
-  // Run a real "test" search ("test") against the CURRENT form values (backend +
-  // proxy + entered key), falling back to saved values server-side. Toasts result.
-  const runTest = () => {
-    setTesting(true);
+  const toggleGlobalProxy = (on: boolean) => {
+    setGlobalProxyEnabled(on); // optimistic
+    setSavingGlobalProxyEnabled(true);
     api
-      .testWebSearch({
-        web_search_backend: backend,
-        web_search_proxy: proxyInput.trim(),
-        brave_search_api_key: braveKeyInput,
-        tavily_search_api_key: tavilyKeyInput,
+      .setSettings({ global_proxy_enabled: on })
+      .then((s) => {
+        apply(s);
+        const hasAddr = !!(s.global_proxy_configured ?? s.global_proxy ?? "").trim();
+        let msg = "已关闭全局代理（地址已保留，出口改为直连）";
+        if (on) {
+          msg = hasAddr ? "已开启全局代理" : "已开启全局代理开关（尚未配置地址，当前仍为直连）";
+        }
+        toast.success(msg);
       })
-      .then((r) => {
-        if (r.ok) toast.success(`搜索测试成功 · ${r.backend} 返回 ${r.count} 条结果`);
-        else toast.error("搜索测试失败：" + (r.error || "未知错误"));
+      .catch((e) => {
+        setGlobalProxyEnabled(!on); // revert on failure
+        toast.error(`保存失败：${(e as Error).message}`);
       })
-      .catch((e) => toast.error("搜索测试失败：" + (e as Error).message))
-      .finally(() => setTesting(false));
+      .finally(() => setSavingGlobalProxyEnabled(false));
   };
-
-  // brave-free selected but no key stored and none being entered → tool stays off.
-  const braveNeedsKey = webSearch && backend === "brave-free" && !braveKeySet;
 
   const q = query.trim().toLowerCase();
   const match = (...words: string[]) => !q || words.join(" ").toLowerCase().includes(q);
+
+  // 全局代理卡片的派生状态，提前算好，避免在 JSX 里堆嵌套三元。
+  const proxyHasAddr = !!globalProxyInput.trim();
+  let proxyBadge: { on: boolean; text: string } | undefined;
+  if (ready) {
+    proxyBadge = globalProxyEnabled
+      ? { on: proxyHasAddr, text: proxyHasAddr ? "已启用" : "已开启·未配置地址" }
+      : { on: false, text: "已关闭（直连）" };
+  }
+  let proxyStatusText = "开关关闭 · 直连";
+  if (globalProxyEnabled) {
+    proxyStatusText = proxyHasAddr
+      ? `已启用 · ${hasProxyAuth(globalProxyInput) ? "带认证代理" : "代理"}`
+      : "开关开启 · 未配置地址（直连）";
+  }
 
   return (
     <PageShell mode="scroll">
@@ -775,29 +540,27 @@ export default function SystemSettingsPage() {
                   <SettingsCard
                     icon={NetworkIcon}
                     title="全局代理"
-                    status={
-                      ready
-                        ? { on: !!globalProxyInput.trim(), text: globalProxyInput.trim() ? "已配置" : "直连" }
-                        : undefined
-                    }
-                    summary="给所有 Agent 的目标流量设一个统一出口（跳板机 / 隐藏源 IP）。留空就是直连。"
+                    status={proxyBadge}
+                    summary="给所有 Agent 的目标流量设一个统一出口（跳板机 / 隐藏源 IP）。开关独立于地址：关掉只回直连，不丢已保存的地址。"
                     meta={
                       <span>
-                        当前：
-                        <span className="text-foreground/80">
-                          {globalProxyInput.trim() ? "已配置代理" : "直连（未配置）"}
-                        </span>
+                        当前：<span className="text-foreground/80">{proxyStatusText}</span>
                       </span>
                     }
-                    effective="下次工具调用"
+                    effective="即时生效"
                     details={
                       <>
                         <p>
-                          <b>是什么</b>：所有 Agent 访问目标时都走这个代理，支持 http / https / socks5，可带{" "}
-                          <code>user:pass</code> 认证。留空=直连。
+                          <b>开关</b>：<code>已开启</code> 且填了地址才走代理；<code>已关闭</code> 时不管有没有地址，
+                          所有出口（Agent 的 bash / WebFetch、流量捕获的 MITM 上游、更新、情报抓取）一律直连。
+                          关闭只切状态，地址原样保留，再打开无需重填。
                         </p>
                         <p>
-                          <b>怎么生效</b>：保存后，下一次工具调用就走新出口；网络搜索代理、LLM
+                          <b>是什么</b>：所有 Agent 访问目标时都走这个代理，支持 http / https / socks5，可带{" "}
+                          <code>user:pass</code> 认证。地址留空=直连。
+                        </p>
+                        <p>
+                          <b>怎么生效</b>：开关即时生效；地址保存后，下一次工具调用就走新出口；网络搜索代理、LLM
                           代理是各自独立的，不受这里影响。
                         </p>
                         <p>
@@ -810,6 +573,15 @@ export default function SystemSettingsPage() {
                         </p>
                       </>
                     }
+                    action={
+                      <Switch
+                        id="global-proxy-enabled"
+                        checked={globalProxyEnabled}
+                        disabled={!ready || savingGlobalProxyEnabled}
+                        onCheckedChange={toggleGlobalProxy}
+                        aria-label="全局代理开关"
+                      />
+                    }
                   >
                     <SettingsInputRow
                       id="global-proxy"
@@ -821,295 +593,6 @@ export default function SystemSettingsPage() {
                       disabled={!ready || savingGlobalProxy}
                     />
                   </SettingsCard>
-                )}
-
-                {match("网络搜索 搜索 来源 出口 key") && (
-                  <SettingsCard
-                    icon={SearchIcon}
-                    title="网络搜索"
-                    status={
-                      ready
-                        ? { on: webSearch, tone: webSearch ? "on" : "off", text: webSearch ? "已开启" : "已关闭" }
-                        : undefined
-                    }
-                    summary="让 Agent 能联网查资料的总开关。开启后还要在每个 Agent 里单独打开 web_search 才生效。"
-                    meta={
-                      <span>
-                        当前：<span className="text-foreground/80">{webSearch ? "已开启" : "已关闭"}</span>
-                        {webSearch && (
-                          <>
-                            {" "}
-                            · 来源：<span className="text-foreground/80">{backend}</span>
-                          </>
-                        )}
-                      </span>
-                    }
-                    effective="即时生效"
-                    details={
-                      <>
-                        <p>
-                          <b>是什么</b>：网络搜索的总开关 + 来源配置。搜索只返回标题 / 链接 / 摘要，不抓正文（抓正文由
-                          WebFetch 负责）。
-                        </p>
-                        <p>
-                          <b>怎么生效</b>：这里开总闸后，还要去<b>每个 Agent 的配置</b>里单独勾选 web_search，那个 Agent
-                          才会真的搜索。
-                        </p>
-                        <p>
-                          <b>注意</b>：网络搜索<b>不走</b>记录代理，也不进流量留痕，独立于流量捕获。总开关关闭时，各
-                          Agent 的搜索开关不可用。
-                        </p>
-                        <p>
-                          <b>建议</b>：来源优先用 DuckDuckGo（免费、无需 Key）；要更稳定的结果再配 Brave / Tavily 的
-                          Key。DeepSeek 来源每次会额外消耗一次模型调用。
-                        </p>
-                      </>
-                    }
-                    contentClassName="gap-1"
-                    action={
-                      <Switch
-                        id="web-search"
-                        checked={webSearch}
-                        disabled={!ready || saving}
-                        onCheckedChange={(v) => {
-                          setWebSearch(v); // optimistic
-                          saveWebSearch({ web_search_enabled: v });
-                        }}
-                        aria-label="网络搜索总开关"
-                      />
-                    }
-                  >
-                    {!webSearch && (
-                      <p className="text-muted-foreground text-[12px]">
-                        开启后可选择搜索来源，并在各 Agent 配置里单独启用。
-                      </p>
-                    )}
-                    {webSearch && (
-                      <div className="flex flex-col">
-                        <SettingLine label="搜索来源">
-                          <Select
-                            value={backend}
-                            disabled={!ready || saving}
-                            onValueChange={(v) => {
-                              setBackend(v); // optimistic
-                              saveWebSearch({ web_search_backend: v });
-                            }}
-                          >
-                            <SelectTrigger className="h-7 w-48 shrink-0 text-xs">
-                              <SelectValue placeholder="选择来源" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="ddgs">DuckDuckGo（ddgs · 免费无 Key）</SelectItem>
-                              <SelectItem value="brave-free">Brave（免费版 · 需 Key）</SelectItem>
-                              <SelectItem value="tavily">Tavily（需 Key）</SelectItem>
-                              <SelectItem value="deepseek">DeepSeek（官方）</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </SettingLine>
-
-                        {backend === "deepseek" && (
-                          <p className="text-muted-foreground py-2 text-[12px] leading-relaxed">
-                            复用当前激活的 LLM 配置，仅支持 DeepSeek 官方模型且须用 anthropic 协议；搜索由服务端执行，
-                            每次额外消耗一次模型调用，不经过出口代理也不计入流量留痕，返回只有标题和链接。
-                          </p>
-                        )}
-
-                        {backend === "brave-free" && (
-                          <SettingLine
-                            label="Brave API Key"
-                            hint={
-                              braveNeedsKey ? "已选择 Brave 但尚未配置 Key —— 保存 Key 前搜索工具不会启用。" : undefined
-                            }
-                          >
-                            {braveKeySet && <span className="text-tone-green shrink-0 text-[12px]">已配置</span>}
-                            <Input
-                              id="brave-key"
-                              type="password"
-                              autoComplete="off"
-                              placeholder={braveKeySet ? "已配置（留空则不变）" : "输入 Brave API Key"}
-                              value={braveKeyInput}
-                              disabled={!ready || savingKey}
-                              onChange={(e) => setBraveKeyInput(e.target.value)}
-                              className="h-7 w-52 text-xs"
-                            />
-                            <Button
-                              type="button"
-                              size="sm"
-                              className="h-7 text-xs"
-                              onClick={saveBraveKey}
-                              disabled={!ready || savingKey || braveKeyInput.trim() === ""}
-                            >
-                              保存
-                            </Button>
-                          </SettingLine>
-                        )}
-
-                        {backend === "tavily" && (
-                          <SettingLine
-                            label="Tavily API Key"
-                            hint={
-                              !tavilyKeySet
-                                ? "已选择 Tavily 但尚未配置 Key —— 保存 Key 前搜索工具不会启用。"
-                                : undefined
-                            }
-                          >
-                            {tavilyKeySet && <span className="text-tone-green shrink-0 text-[12px]">已配置</span>}
-                            <Input
-                              id="tavily-key"
-                              type="password"
-                              autoComplete="off"
-                              placeholder={tavilyKeySet ? "已配置（留空则不变）" : "输入 Tavily API Key（tvly-…）"}
-                              value={tavilyKeyInput}
-                              disabled={!ready || savingTavilyKey}
-                              onChange={(e) => setTavilyKeyInput(e.target.value)}
-                              className="h-7 w-52 text-xs"
-                            />
-                            <Button
-                              type="button"
-                              size="sm"
-                              className="h-7 text-xs"
-                              onClick={saveTavilyKey}
-                              disabled={!ready || savingTavilyKey || tavilyKeyInput.trim() === ""}
-                            >
-                              保存
-                            </Button>
-                          </SettingLine>
-                        )}
-
-                        <SettingLine
-                          label="出口代理"
-                          hint="仅用于访问搜索端点（VPN/SOCKS 等）；留空=直连，与记录流量的 MITM 代理无关。"
-                        >
-                          <Input
-                            id="ws-proxy"
-                            autoComplete="off"
-                            placeholder="http://host:port 或 socks5://host:port"
-                            value={proxyInput}
-                            disabled={!ready || savingProxy}
-                            onChange={(e) => setProxyInput(e.target.value)}
-                            className="h-7 w-52 text-xs"
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            className="h-7 text-xs"
-                            onClick={saveProxy}
-                            disabled={!ready || savingProxy}
-                          >
-                            保存
-                          </Button>
-                        </SettingLine>
-
-                        <SettingLine label="测试搜索">
-                          <span className="text-muted-foreground hidden text-[12px] sm:inline">
-                            用当前配置实际搜索一次「test」
-                          </span>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="h-7 text-xs"
-                            onClick={runTest}
-                            disabled={!ready || testing}
-                          >
-                            {testing ? "测试中…" : "测试搜索"}
-                          </Button>
-                        </SettingLine>
-                      </div>
-                    )}
-                  </SettingsCard>
-                )}
-              </SettingsSection>
-            )}
-
-            {activeTab === "agent-behavior" && (
-              <SettingsSection
-                id="agent-behavior"
-                title="Agent 行为"
-                description={patchSaving ? "保存中…" : "自动绑定 · 实验开关"}
-                stack
-              >
-                {match("Agent 自动绑定 流量") && (
-                  <SettingsCard
-                    icon={LinkIcon}
-                    title="Agent 自动绑定流量"
-                    status={
-                      ready ? { on: agentTrafficBinding, text: agentTrafficBinding ? "已开启" : "已关闭" } : undefined
-                    }
-                    summary="漏洞入库时，让报告 Agent 自动把已有的请求/响应关联成证据。更省事，但更费 Token。"
-                    meta={
-                      <span>
-                        当前：<span className="text-foreground/80">{agentTrafficBinding ? "已开启" : "已关闭"}</span>
-                      </span>
-                    }
-                    effective="下一轮 Agent"
-                    details={
-                      <>
-                        <p>
-                          <b>是什么</b>：漏洞写报告时，报告 Agent 自动核对已有 HTTP 请求/响应，把对应流量关联为证据。
-                        </p>
-                        <p>
-                          <b>怎么生效</b>：保存后对下一轮 Agent 生效；关闭则立即拒绝新的自动绑定。
-                        </p>
-                        <p>
-                          <b>注意</b>：查阅数据包和额外工具调用会<b>增加 Token 消耗</b>
-                          。TCP、未抓包或没匹配到流量时仍能正常上报。
-                        </p>
-                        <p>
-                          <b>建议</b>：流量证据对你重要、且额度充足时开启；纯快速摸底阶段可关掉省
-                          Token。不影响流量捕获、人工绑定和已存证据查看。
-                        </p>
-                      </>
-                    }
-                    action={
-                      <Switch
-                        id="agent-traffic-binding"
-                        checked={agentTrafficBinding}
-                        disabled={!ready || saving}
-                        onCheckedChange={toggleAgentTrafficBinding}
-                        aria-label="Agent 自动绑定流量"
-                      />
-                    }
-                  />
-                )}
-                {match("后渗透 能力") && (
-                  <SettingsCard
-                    icon={FootprintsIcon}
-                    title="后渗透能力"
-                    status={ready ? { on: postexEnabled, text: postexEnabled ? "已开启" : "已关闭" } : undefined}
-                    summary="任务详情页新增「后渗透」Tab：登记会话/立足点/凭据/外带工件。平台不自建 C2，不执行命令，默认关闭。"
-                    meta={
-                      <span>
-                        当前：<span className="text-foreground/80">{postexEnabled ? "已开启" : "已关闭"}</span>
-                      </span>
-                    }
-                    effective="下一轮 Agent"
-                    details={
-                      <>
-                        <p>
-                          <b>是什么</b>：为任务启用后渗透账本——会话、立足点、凭据指纹、外带回执与证据工件。 命令由外部
-                          CLI / MCP / Bash 产生，平台只登记句柄与回显哈希。
-                        </p>
-                        <p>
-                          <b>怎么生效</b>：开启后 worker 才拿到 postex_* 工具；凭据原文不入库、不回显，只留 SHA-256
-                          指纹与引用。
-                        </p>
-                        <p>
-                          <b>注意</b>：需要配合完整/主动执行档位与 postex
-                          工作流阶段才会真正放行工具；关闭时存量任务行为不变。
-                        </p>
-                      </>
-                    }
-                    action={
-                      <Switch
-                        id="postex-enabled"
-                        checked={postexEnabled}
-                        disabled={!ready || saving}
-                        onCheckedChange={togglePostexEnabled}
-                        aria-label="后渗透能力"
-                      />
-                    }
-                  />
                 )}
               </SettingsSection>
             )}
@@ -1317,12 +800,12 @@ export default function SystemSettingsPage() {
                                   <TableHeader>
                                     <TableRow>
                                       <TableHead>会话</TableHead>
-                                      <TableHead className="text-right">压缩</TableHead>
-                                      <TableHead className="text-right">Blocks</TableHead>
-                                      <TableHead className="text-right">回收 token</TableHead>
-                                      <TableHead className="text-right">占窗口</TableHead>
-                                      <TableHead className="text-right">归档</TableHead>
-                                      <TableHead className="text-right">最近</TableHead>
+                                      <TableHead className="text-center">压缩</TableHead>
+                                      <TableHead className="text-center">Blocks</TableHead>
+                                      <TableHead className="text-center">回收 token</TableHead>
+                                      <TableHead className="text-center">占窗口</TableHead>
+                                      <TableHead className="text-center">归档</TableHead>
+                                      <TableHead className="text-center">最近</TableHead>
                                     </TableRow>
                                   </TableHeader>
                                   <TableBody>
@@ -1338,9 +821,9 @@ export default function SystemSettingsPage() {
                                             ) : null}
                                           </div>
                                         </TableCell>
-                                        <TableCell className="text-right tabular-nums">{row.compressions}</TableCell>
-                                        <TableCell className="text-right tabular-nums">{row.blocks}</TableCell>
-                                        <TableCell className="text-right tabular-nums">
+                                        <TableCell className="text-center tabular-nums">{row.compressions}</TableCell>
+                                        <TableCell className="text-center tabular-nums">{row.blocks}</TableCell>
+                                        <TableCell className="text-center tabular-nums">
                                           {row.tokens_reclaimed}
                                         </TableCell>
                                         <TableCell
@@ -1353,10 +836,10 @@ export default function SystemSettingsPage() {
                                         >
                                           {noaReclaimShare(row) ?? "—"}
                                         </TableCell>
-                                        <TableCell className="text-right tabular-nums">
+                                        <TableCell className="text-center tabular-nums">
                                           {fmtBytes(row.archive_bytes)}
                                         </TableCell>
-                                        <TableCell className="text-right text-[12px] whitespace-nowrap">
+                                        <TableCell className="text-center text-[12px] whitespace-nowrap">
                                           {row.last_at && !row.last_at.startsWith("0001")
                                             ? new Date(row.last_at).toLocaleString("zh-CN", { hour12: false })
                                             : "—"}
@@ -1501,11 +984,13 @@ export default function SystemSettingsPage() {
                           <b>是什么</b>：覆盖型任务收工时，允许多少个没查清的点留在那儿。默认 0，必须全查清才停。
                         </p>
                         <p>
-                          <b>只管何时停</b>：留下的点仍是「没查清」，不会当成查过；没留证据的否定结论、高价值手法一次没试过，
+                          <b>只管何时停</b>
+                          ：留下的点仍是「没查清」，不会当成查过；没留证据的否定结论、高价值手法一次没试过，
                           照样不能收工，都不受这个数影响。
                         </p>
                         <p>
-                          <b>建议</b>：默认 0；任务老卡在最后几个点上就设 1–3；最多 50。对所有任务实时生效，reach 模式不受影响。
+                          <b>建议</b>：默认 0；任务老卡在最后几个点上就设 1–3；最多 50。对所有任务实时生效，reach
+                          模式不受影响。
                         </p>
                       </>
                     }
@@ -1522,370 +1007,6 @@ export default function SystemSettingsPage() {
                       inputClassName="w-28 flex-none tabular-nums"
                       hint="0–50 的整数；剩 N 个没查清就收工。"
                     />
-                  </SettingsCard>
-                )}
-
-                {match("全局 熔断 Kill Switch 爆炸半径 护栏") && (
-                  <SettingsCard
-                    className="lg:col-span-2"
-                    icon={ShieldIcon}
-                    title="全局紧急熔断 · 动作预算"
-                    danger
-                    summary="给 AI 代理装一个总闸：可一键叫停所有自动执行，也能设额度，超了自动停。默认关闭，不影响现有任务。"
-                    meta={
-                      <span>
-                        当前：
-                        <span className="text-foreground/80">
-                          {guard?.tripped ? "已熔断" : killSwitchOn ? "护栏已启用" : "关闭"}
-                        </span>
-                        {" · "}额度：
-                        <span className="text-foreground/80">
-                          {blastHighRisk || "0"}/{blastOutbound || "0"}/{blastSeconds || "0"}
-                        </span>
-                      </span>
-                    }
-                    effective="即时生效"
-                    details={
-                      <div className="space-y-1.5">
-                        <p>
-                          自主代理一旦陷入死循环或反复试探，可能瞬间打出成千上万次调用。这里给它装一个
-                          <b>总闸</b>和一张<b>额度表</b>，避免一次任务跑飞。
-                        </p>
-                        <p>
-                          <b>怎么停</b>：① 点右上角「立即熔断」手动叫停；② 下面三项额度任一触顶，自动熔断。
-                        </p>
-                        <p>
-                          <b>停了之后</b>：所有工具调用在真正执行前被拦下（本次不执行），全部在途任务一起暂停。
-                        </p>
-                        <p>
-                          <b>熔断是持久的</b>：重启后端也不会自己恢复，必须手动点「解除熔断」；解除后任务仍需逐个恢复，
-                          不会自动重跑——防止一解封又立刻冲出去。
-                        </p>
-                        <p>
-                          <b>关闭时</b>：所有判定直接放行，等同于没有这个总闸，存量任务行为不变。
-                        </p>
-                      </div>
-                    }
-                    action={
-                      guard?.tripped ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={!ready || savingGuard}
-                          onClick={() => changeGuard(false)}
-                        >
-                          解除熔断
-                        </Button>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          disabled={!ready || savingGuard || !killSwitchOn}
-                          onClick={() => changeGuard(true)}
-                        >
-                          立即熔断
-                        </Button>
-                      )
-                    }
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <div className="text-sm font-medium">启用全局护栏</div>
-                          <div className="text-muted-foreground text-[12px]">
-                            打开后总闸和额度才生效；默认关闭，不影响任何任务
-                          </div>
-                        </div>
-                        <Switch
-                          id="kill-switch-enabled"
-                          checked={killSwitchOn}
-                          disabled={!ready || savingGuard}
-                          onCheckedChange={setKillSwitchOn}
-                          aria-label="启用全局护栏"
-                        />
-                      </div>
-                      {guard?.tripped && (
-                        <p className="text-[12px]">
-                          当前状态：已熔断 — {guard.reason || "未注明原因"}；高风险 {guard.high_risk_calls ?? 0}/
-                          {guard.high_risk_limit ?? 0}，出站 {guard.outbound_requests ?? 0}/{guard.outbound_limit ?? 0}
-                          。
-                        </p>
-                      )}
-                      <div className="grid gap-2 sm:grid-cols-3">
-                        <label htmlFor="blast-high-risk" className="flex flex-col gap-1">
-                          <span className="text-muted-foreground text-[12px]">高风险调用次数</span>
-                          <Input
-                            id="blast-high-risk"
-                            type="number"
-                            value={blastHighRisk}
-                            onChange={(e) => setBlastHighRisk(e.target.value)}
-                            disabled={!ready || savingGuard}
-                            placeholder="0（不限）"
-                            className="h-8 font-mono text-xs tabular-nums"
-                          />
-                        </label>
-                        <label htmlFor="blast-outbound" className="flex flex-col gap-1">
-                          <span className="text-muted-foreground text-[12px]">出站请求数</span>
-                          <Input
-                            id="blast-outbound"
-                            type="number"
-                            value={blastOutbound}
-                            onChange={(e) => setBlastOutbound(e.target.value)}
-                            disabled={!ready || savingGuard}
-                            placeholder="0（不限）"
-                            className="h-8 font-mono text-xs tabular-nums"
-                          />
-                        </label>
-                        <label htmlFor="blast-seconds" className="flex flex-col gap-1">
-                          <span className="text-muted-foreground text-[12px]">时长窗口（秒）</span>
-                          <Input
-                            id="blast-seconds"
-                            type="number"
-                            value={blastSeconds}
-                            onChange={(e) => setBlastSeconds(e.target.value)}
-                            disabled={!ready || savingGuard}
-                            placeholder="0（不限）"
-                            className="h-8 font-mono text-xs tabular-nums"
-                          />
-                        </label>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-muted-foreground min-w-0 flex-1 text-[12px] leading-snug">
-                          Shell / 利用 / MCP
-                          等“动静大”的操作、发往目标的请求数、以及从首次访问起的时长，任一触顶即自动熔断；0 = 不限。
-                        </p>
-                        <Button size="sm" variant="outline" onClick={saveGuard} disabled={!ready || savingGuard}>
-                          {savingGuard ? "保存中…" : "保存额度"}
-                        </Button>
-                      </div>
-                    </div>
-                  </SettingsCard>
-                )}
-
-                {match("审计 关联链 追溯 篡改 audit chain") && (
-                  <SettingsCard
-                    className="lg:col-span-2"
-                    icon={FileCheck2Icon}
-                    title="审计关联链 · 孤儿请求对账"
-                    summary="默认关闭。开启后把每次模型/工具调用串成可校验的哈希链，能追查「这个结果是怎么来的」和发现记录被改。"
-                    meta={
-                      <span>
-                        当前：<span className="text-foreground/80">{auditChainOn ? "已开启" : "已关闭"}</span>
-                      </span>
-                    }
-                    effective="之后启动的 run"
-                    details={
-                      <>
-                        <p>
-                          <b>是什么</b>：按 task/intent
-                          关联号，把模型调用、工具调用与结果、审批、出站请求串成一条可追溯的链。
-                        </p>
-                        <p>
-                          <b>怎么生效</b>：保存后对之后启动的 run
-                          生效；存量任务与旧接口行为不变。关闭即停止写入，历史链仍可查询校验。
-                        </p>
-                        <p>
-                          <b>注意</b>：链表 append-only、逐条哈希串联，只会<b>发现</b>
-                          改动，不宣称绝对不可篡改。孤儿对账只认带 <code>X-Rapier-Correlation</code> 头的流量。
-                        </p>
-                        <p>
-                          <b>建议</b>：需要复核报告结论来源、或做合规留痕时开启。运维接口：<code>/api/audit/chain</code>
-                          、<code>/api/audit/verify</code>、<code>/api/audit/orphans</code>。
-                        </p>
-                      </>
-                    }
-                    action={
-                      <Switch
-                        id="audit-chain-enabled"
-                        checked={auditChainOn}
-                        disabled={!ready || savingAuditChain}
-                        onCheckedChange={setAuditChainOn}
-                        aria-label="审计关联链"
-                      />
-                    }
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="text-sm font-medium">当前：{auditChainOn ? "已开启" : "已关闭"}</div>
-                        <div className="text-muted-foreground text-[12px]">
-                          开启后新 run 写链；关闭即停止写入，历史链仍可查询校验。
-                        </div>
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={!ready || savingAuditChain}
-                        onClick={saveAuditChain}
-                      >
-                        保存
-                      </Button>
-                    </div>
-
-                    {/* 审计核验：并入本卡片，避免独立成页。只读，不做删改。 */}
-                    <div className="mt-4 space-y-3 border-t pt-3">
-                      <div className="text-sm font-medium">链核验与孤儿对账</div>
-                      <p className="text-muted-foreground text-[12px]">
-                        选任务后并发查询三个只读端点：链完整性、孤儿请求、链事件。审计链默认关闭，开启后对新 run 生效。
-                      </p>
-                      <div className="flex min-w-0 flex-wrap items-end gap-2">
-                        <div className="flex min-w-0 flex-1 flex-col gap-1 sm:max-w-76">
-                          <span className="text-muted-foreground text-[12px]">任务</span>
-                          <Select value={auditTaskID || "__none__"} onValueChange={setAuditTaskID}>
-                            <SelectTrigger className="h-8 w-full">
-                              <SelectValue placeholder="选择任务" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {auditTasks.length === 0 && (
-                                <SelectItem value="__none__" disabled>
-                                  无任务
-                                </SelectItem>
-                              )}
-                              {auditTasks.map((t) => (
-                                <SelectItem key={t.id} value={String(t.id)}>
-                                  <span className="flex min-w-0 items-center gap-2">
-                                    <Badge variant="outline" className="shrink-0 font-mono text-[12px]">
-                                      #{t.id}
-                                    </Badge>
-                                    <span className="truncate">{t.name || t.description || "未命名"}</span>
-                                  </span>
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="flex w-36 shrink-0 flex-col gap-1">
-                          <span className="text-muted-foreground text-[12px]">对账窗口（秒）</span>
-                          <Input
-                            type="number"
-                            min={1}
-                            max={86400}
-                            className="h-8 w-full"
-                            value={auditWindow}
-                            onChange={(e) =>
-                              setAuditWindow(Math.max(1, Math.min(86400, Number(e.target.value) || 300)))
-                            }
-                          />
-                        </div>
-                        <div className="flex shrink-0 flex-col gap-1">
-                          <span className="text-muted-foreground text-[12px]">核验</span>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-8 whitespace-nowrap"
-                            onClick={() => void runAudit()}
-                            disabled={auditRunning}
-                          >
-                            {auditRunning ? (
-                              <RefreshCwIcon className="mr-1.5 size-3.5 animate-spin" />
-                            ) : (
-                              <SearchIcon className="mr-1.5 size-3.5" />
-                            )}
-                            {auditRunning ? "校验中…" : "校验"}
-                          </Button>
-                        </div>
-                      </div>
-                      {!auditChainOn && (
-                        <p className="text-[12px] text-amber-600 dark:text-amber-400">
-                          审计链当前未开启：历史链仍可查询，但不会有新事件，孤儿对账会跳过。
-                        </p>
-                      )}
-
-                      {auditVerify && auditOrphans && (
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          <div className="rounded-md border p-2.5">
-                            <div className="mb-1 flex items-center gap-2 text-sm font-medium">
-                              <LinkIcon className="size-4" /> 链完整性
-                            </div>
-                            <div className="flex items-center gap-2 text-xs">
-                              {auditVerify.ok ? (
-                                <>
-                                  <CheckCircle2Icon className="size-4 text-emerald-500" /> 完整，未发现篡改或断链
-                                </>
-                              ) : (
-                                <>
-                                  <XCircleIcon className="size-4 text-destructive" /> 断链于事件 #
-                                  {auditVerify.broken_at}
-                                </>
-                              )}
-                            </div>
-                            <p className="text-muted-foreground mt-1 text-[12px]">
-                              只承诺「篡改与断链可发现」：无签名、尾部截断不可发现。
-                            </p>
-                          </div>
-                          <div className="rounded-md border p-2.5">
-                            <div className="mb-1 flex items-center gap-2 text-sm font-medium">
-                              <ShieldAlertIcon className="size-4" /> 孤儿请求
-                            </div>
-                            <div className="flex items-center gap-2 text-xs">
-                              <span className="text-lg font-semibold tabular-nums">{auditOrphans.orphan_count}</span>
-                              <span className="text-muted-foreground">条（窗口 {auditOrphans.window_seconds}s）</span>
-                            </div>
-                            <p className="text-muted-foreground mt-1 text-[12px]">
-                              {auditOrphans.note
-                                ? auditOrphans.note
-                                : `流量有 X-Rapier-Correlation 头、审计无对应调用即记为孤儿。流量侧 ${auditOrphans.traffic_correlations?.length ?? 0} 条关联、审计侧 ${auditOrphans.audit_correlations?.length ?? 0} 条关联已比对。`}
-                            </p>
-                            {auditOrphans.orphans?.length > 0 && (
-                              <div className="mt-1 flex flex-wrap gap-1">
-                                {auditOrphans.orphans.slice(0, 8).map((o) => (
-                                  <Badge key={o} variant="destructive" className="font-mono text-[12px]">
-                                    {o}
-                                  </Badge>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      )}
-
-                      {auditChainResult && (
-                        <div>
-                          <div className="mb-1 text-xs font-medium">
-                            链事件（共 {auditChainResult.count} 条，最多 200）
-                          </div>
-                          {auditChainResult.events?.length > 0 ? (
-                            <div className="max-h-64 overflow-auto rounded-md border">
-                              <Table>
-                                <TableHeader className="sticky top-0 bg-muted/70">
-                                  <TableRow>
-                                    <TableHead>时间</TableHead>
-                                    <TableHead>关联号</TableHead>
-                                    <TableHead>类型</TableHead>
-                                    <TableHead>详情</TableHead>
-                                  </TableRow>
-                                </TableHeader>
-                                <TableBody>
-                                  {auditChainResult.events.map((e) => (
-                                    <TableRow key={e.id}>
-                                      <TableCell className="text-[12px] tabular-nums">
-                                        {e.ts ? new Date(e.ts).toLocaleString("zh-CN", { hour12: false }) : "—"}
-                                      </TableCell>
-                                      <TableCell
-                                        className="max-w-40 truncate font-mono text-[12px]"
-                                        title={e.correlation_id}
-                                      >
-                                        {e.correlation_id || "—"}
-                                      </TableCell>
-                                      <TableCell className="text-[12px]">{e.kind}</TableCell>
-                                      <TableCell
-                                        className="max-w-56 truncate text-[12px] text-muted-foreground"
-                                        title={e.detail}
-                                      >
-                                        {e.detail || "—"}
-                                      </TableCell>
-                                    </TableRow>
-                                  ))}
-                                </TableBody>
-                              </Table>
-                            </div>
-                          ) : (
-                            <p className="text-muted-foreground text-[12px]">
-                              无链事件。审计链开启后新 run 才会写链，历史任务可能没有数据。
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
                   </SettingsCard>
                 )}
               </SettingsSection>
@@ -2004,7 +1125,7 @@ export default function SystemSettingsPage() {
 
                   <div className="border-border/60 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
                     <span className="text-muted-foreground text-[12px]">
-                      自动清理每 6 小时一轮；开启任意一项后，这里可立刻回收。
+                      自动清理基准 6 小时一轮；回收量大时缩到 1 小时，空闲时拉到 12 小时。
                     </span>
                     <Button
                       variant="destructive"

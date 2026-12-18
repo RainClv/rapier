@@ -7,12 +7,12 @@ package db
 
 // FindingDuplicateGroup 是一组疑似重复的 finding。
 type FindingDuplicateGroup struct {
-	Key        string           `json:"key"`         // 聚合键（vulnclass|endpoint|evidence_hash）
-	VulnClass  string           `json:"vulnclass"`
-	Endpoint   string           `json:"endpoint"`    // 资产 id 文本
-	EvidenceHash string         `json:"evidence_hash"`
-	Count      int              `json:"count"`
-	Findings   []DuplicateMember `json:"findings"`
+	Key          string            `json:"key"` // 聚合键（vulnclass|endpoint|evidence_hash）
+	VulnClass    string            `json:"vulnclass"`
+	Endpoint     string            `json:"endpoint"` // 资产 id 文本
+	EvidenceHash string            `json:"evidence_hash"`
+	Count        int               `json:"count"`
+	Findings     []DuplicateMember `json:"findings"`
 }
 
 // DuplicateMember 是组内一条 finding。

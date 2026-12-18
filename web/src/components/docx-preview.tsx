@@ -107,7 +107,7 @@ export function DocxPreview({ findingId, contextTask }: { findingId: string; con
         </div>
       ) : null}
       <div
-        className="relative min-h-40 max-h-[65vh] overflow-x-hidden overflow-y-auto overscroll-contain rounded-md border bg-white text-black shadow-inner"
+        className="relative min-h-[24rem] max-h-[85vh] overflow-x-hidden overflow-y-auto overscroll-contain rounded-md border bg-white text-black shadow-inner"
         onWheel={(e) => e.stopPropagation()}
         onTouchMove={(e) => e.stopPropagation()}
       >

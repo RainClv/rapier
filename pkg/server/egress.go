@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/internal/netguard"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // 本文件集中管理“服务端主动发起、目标 URL 部分或全部来自请求体”的出网口的

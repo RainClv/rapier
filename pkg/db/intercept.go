@@ -8,26 +8,33 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/RainClv/rapier/internal/auditctx"
 )
 
 // InterceptRule is one row of intercept_rules.
 type InterceptRule struct {
-	ID             int64     `json:"id"`
-	Name           string    `json:"name"`
-	Enabled        bool      `json:"enabled"`
-	Priority       int       `json:"priority"`
-	MatchTarget    string    `json:"match_target"`
-	MatchType      string    `json:"match_type"`
-	Pattern        string    `json:"pattern"`
-	Action         string    `json:"action"`
-	Message        string    `json:"message"`
-	TimeoutEnabled bool      `json:"timeout_enabled"`
-	TimeoutSeconds int       `json:"timeout_seconds"`
-	TimeoutAction  string    `json:"timeout_action"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             int64  `json:"id"`
+	Name           string `json:"name"`
+	Enabled        bool   `json:"enabled"`
+	Priority       int    `json:"priority"`
+	MatchTarget    string `json:"match_target"`
+	MatchType      string `json:"match_type"`
+	Pattern        string `json:"pattern"`
+	Action         string `json:"action"`
+	Message        string `json:"message"`
+	TimeoutEnabled bool   `json:"timeout_enabled"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+	TimeoutAction  string `json:"timeout_action"`
+	// HitCount / LastHitAt：该规则被匹配命中的累计次数与最近命中时间。
+	// 由 Interceptor.Log / HandleAsk 在落库时原子 +1（见 BumpInterceptRuleHit）。
+	// 用于回答「哪些规则从没命中过（死规则）」「哪些规则最常拦人」「成长规则
+	// 是否真的在替代模型」——规则优化的第一手数据。
+	HitCount  int64      `json:"hit_count"`
+	LastHitAt *time.Time `json:"last_hit_at,omitempty"`
+	// MatchTools 是规则作用的工具白名单（空=所有工具）。敏感写入路径规则用它
+	// 限定只对写文件工具的目标路径生效，避免作用在 Bash 命令上误伤读取动作。
+	MatchTools []string  `json:"match_tools,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // InterceptPending is one row of intercept_pending.
@@ -46,15 +53,40 @@ type InterceptPending struct {
 	CreatedAt      time.Time       `json:"created_at"`
 }
 
-const interceptRuleCols = `id, name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action, created_at, updated_at`
+const interceptRuleCols = `id, name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action, hit_count, last_hit_at, match_tools, created_at, updated_at`
 
 func scanInterceptRule(row interface{ Scan(...any) error }) (InterceptRule, error) {
 	var r InterceptRule
+	var rawMatchTools []byte
 	err := row.Scan(&r.ID, &r.Name, &r.Enabled, &r.Priority,
 		&r.MatchTarget, &r.MatchType, &r.Pattern, &r.Action, &r.Message,
 		&r.TimeoutEnabled, &r.TimeoutSeconds, &r.TimeoutAction,
+		&r.HitCount, &r.LastHitAt, &rawMatchTools,
 		&r.CreatedAt, &r.UpdatedAt)
+	if len(rawMatchTools) > 0 {
+		_ = json.Unmarshal(rawMatchTools, &r.MatchTools)
+	}
 	return r, err
+}
+
+// BumpInterceptRuleHit 把一条规则的命中计数原子 +1 并刷新 last_hit_at。
+// 只在 dec.RuleID != 0（真实命中了 DB 规则）时调用；只读快路径与模型裁决
+// 没有规则 id，不计入。失败只记日志语义由调用方决定（best-effort）。
+func (d *DB) BumpInterceptRuleHit(ruleID int64) error {
+	if ruleID <= 0 {
+		return nil
+	}
+	_, err := d.Exec(`UPDATE intercept_rules SET hit_count = hit_count + 1, last_hit_at = NOW() WHERE id = $1`, ruleID)
+	return err
+}
+
+// ResetInterceptRuleHits 清零全部规则的命中计数（规则优化时可重新起算）。
+func (d *DB) ResetInterceptRuleHits() (int64, error) {
+	r, err := d.Exec(`UPDATE intercept_rules SET hit_count = 0, last_hit_at = NULL WHERE hit_count > 0 OR last_hit_at IS NOT NULL`)
+	if err != nil {
+		return 0, err
+	}
+	return r.RowsAffected()
 }
 
 // ListInterceptRules returns all rules ordered by priority DESC then id.
@@ -136,33 +168,7 @@ func (d *DB) CreateInterceptPending(ruleID, convID int64, taskID, agentName, too
 INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, reason, decision_source, audit)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
 		ruleIDPtr, convIDPtr, taskIDPtr, agentName, toolName, raw, reason, interceptSource(ruleID, reason), firstAudit(audits)).Scan(&id)
-	if err == nil && id > 0 && taskID != "" {
-		recordApprovalAudit(d, taskID, id, agentName, toolName, "pending", reason, audits)
-	}
 	return id, err
-}
-
-// recordApprovalAudit 把一次审批挂到审计链。审批发生在工具执行前，此时
-// intent 级 correlation 尚未进入 ctx，因此按 task 级关联，并靠 tool_use_id
-// 与同任务的 tool_call 事件对齐；开关关闭时 AppendAuditEvent 直接返回。
-func recordApprovalAudit(d *DB, taskID string, approvalID int64, agentName, toolName, status, reason string, audits []*InterceptAudit) {
-	detail, _ := json.Marshal(map[string]string{
-		"agent": agentName, "tool": toolName, "status": status, "reason": reason,
-	})
-	ev := &AuditEvent{
-		TaskID:        taskID,
-		CorrelationID: auditctx.ForIntent(taskID, 0),
-		Kind:          AuditApproval,
-		ApprovalID:    approvalID,
-		Detail:        string(detail),
-	}
-	if len(audits) > 0 && audits[0] != nil {
-		ev.ToolCallID = audits[0].ToolUseID
-	}
-	if err := d.AppendAuditEvent(context.Background(), ev); err != nil {
-		// 审计是 best-effort，绝不能因为写链失败阻断审批本身。
-		_ = err
-	}
 }
 
 // DecideInterceptPending updates a pending record's status (allowed/denied/timeout).
@@ -199,9 +205,6 @@ INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, too
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10) RETURNING id`,
 		ruleIDPtr, convIDPtr, taskIDPtr, agentName, toolName, raw, status, reason, interceptSource(ruleID, reason), firstAudit(audits)).Scan(&id)
 	if err == nil && id > 0 {
-		if taskID != "" {
-			recordApprovalAudit(d, taskID, id, agentName, toolName, status, reason, audits)
-		}
 		// 治理链：审批决策可解释——记下当时生效的配置（judge/fail_action）与规则 id。
 		d.recordApprovalGovernance(id, ruleID, taskID, agentName, toolName, status)
 	}
@@ -493,4 +496,49 @@ LIMIT $2`, convID, limit)
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// RecentInterceptRuleIDsForTask 返回某任务最近命中的规则 id（去重），供任务
+// 路径（worker 无 conversation_id）的兜底裁决识别反复试探红线。任务调用经
+// WithTaskContext 写入 task_id，但 conversation_id 恒为 NULL，旧版只查会话列，
+// 任务路径的 prior_rule_hits 恒为空。
+func (d *DB) RecentInterceptRuleIDsForTask(taskID string, limit int) ([]string, error) {
+	if taskID == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 20 {
+		limit = 10
+	}
+	rows, err := d.Query(`
+SELECT DISTINCT ON (rule_id) rule_id::text
+FROM intercept_pending
+WHERE task_id=$1 AND rule_id IS NOT NULL
+ORDER BY rule_id, id DESC
+LIMIT $2`, taskID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// SetInterceptRuleTools 设置规则的作用工具白名单（空数组=所有工具）。
+func (d *DB) SetInterceptRuleTools(id int64, tools []string) error {
+	if tools == nil {
+		tools = []string{}
+	}
+	b, err := json.Marshal(tools)
+	if err != nil {
+		return err
+	}
+	_, err = d.Exec(`UPDATE intercept_rules SET match_tools=$2::jsonb WHERE id=$1`, id, string(b))
+	return err
 }

@@ -77,8 +77,8 @@ func (p *anthropicProvider) buildBody(req CompletionRequest, stream bool) ([]byt
 	if thinkingType != "" {
 		body.Thinking = &anthropicThinking{Type: thinkingType}
 	}
-	if p.cfg.ReasoningEffort != "" {
-		body.OutputConfig = &anthropicOutputConfig{Effort: p.cfg.ReasoningEffort}
+	if effort := effectiveEffort(p.cfg.ReasoningEffort, req.ReasoningEffort); effort != "" {
+		body.OutputConfig = &anthropicOutputConfig{Effort: effort}
 	}
 	return json.Marshal(body)
 }
@@ -124,6 +124,9 @@ func (p *anthropicProvider) Stream(ctx context.Context, req CompletionRequest) i
 		}
 		defer resp.Body.Close()
 		scan := newSSEScanner(resp.Body)
+		// startInput 记录 message_start 已经报过的输入侧（归一化后的总量），
+		// message_delta 的最终快照只补差额，避免同一次调用被累加两次。
+		var startInput Usage
 		for {
 			_, data, serr := scan.next()
 			if serr == io.EOF {
@@ -143,6 +146,21 @@ func (p *anthropicProvider) Stream(ctx context.Context, req CompletionRequest) i
 			}
 			if !ok {
 				continue
+			}
+			switch ev.Type {
+			case SEMessageStart:
+				startInput = ev.Usage
+			case SEMessageDelta:
+				// 最终快照补差：只把 message_start 没报过的部分补给累加器。
+				// 输入侧取 max(0, snapshot-start)，输出取快照值（start 的
+				// output 恒为占位 0）。
+				snap := ev.Usage
+				ev.Usage = Usage{
+					InputTokens:      maxInt(0, snap.InputTokens-startInput.InputTokens),
+					OutputTokens:     snap.OutputTokens,
+					CacheReadTokens:  maxInt(0, snap.CacheReadTokens-startInput.CacheReadTokens),
+					CacheWriteTokens: maxInt(0, snap.CacheWriteTokens-startInput.CacheWriteTokens),
+				}
 			}
 			if !yield(ev, nil) {
 				return
@@ -289,10 +307,25 @@ func parseAnthropicFrame(data string) (StreamEvent, bool, error) {
 	case "message_delta":
 		ev := StreamEvent{Type: SEMessageDelta, StopReason: f.Delta.StopReason}
 		if f.Usage != nil {
-			// Only output here — the input side (input/cache) was already counted at
-			// message_start; message_delta re-echoes it, so counting it again would
-			// double the input/cache totals.
-			ev.Usage = Usage{OutputTokens: f.Usage.OutputTokens}
+			// message_delta 的 usage 是「整通调用的最终快照」：input_tokens 与
+			// cache_read/cache_creation 都在这里给出，而且可能是唯一给出输入侧
+			// 的地方。实测两个网关行为不同：
+			//   - deveco：message_start 给 input_tokens=3694、cache_read=0；
+			//     message_delta 才给 cache_read=3693（缓存命中的真实数字）。
+			//   - hy4flash-free：message_start 的 usage 全是 0，
+			//     message_delta 才给 input_tokens=3620、output_tokens=1571。
+			// 旧实现只取 OutputTokens，导致 hy4flash 的输入恒记为 0、deveco 的
+			// 缓存命中恒记为 0（被误判成「网关不转发 cache_control」）。
+			//
+			// 这里把完整快照交给 Stream 层去和 message_start 做差（见 Stream），
+			// 不在此处做归一化求和：本网关的 input_tokens 已是总量（含缓存），
+			// 再叠加 cache_read 会把输入算成两倍。
+			ev.Usage = Usage{
+				InputTokens:      f.Usage.InputTokens,
+				OutputTokens:     f.Usage.OutputTokens,
+				CacheReadTokens:  f.Usage.CacheReadInputTokens,
+				CacheWriteTokens: f.Usage.CacheCreationInputTokens,
+			}
 		}
 		return ev, true, nil
 	case "message_stop":
@@ -383,4 +416,12 @@ func mergeAdjacentSameRole(msgs []Message) []Message {
 		out = append(out, m)
 	}
 	return out
+}
+
+// maxInt 返回 a、b 中较大者（Go 1.21+ 的 max 内建在旧工具链上不可用时的本地实现）。
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

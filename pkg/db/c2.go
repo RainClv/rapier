@@ -113,7 +113,7 @@ func (d *DB) CreateC2Listener(taskID sql.NullInt64, name, bindAddr, profile stri
 INSERT INTO c2_listeners (task_id, name, bind_addr, profile, key_ref)
 VALUES ($1,$2,$3,$4,$5)
 RETURNING id, task_id, name, bind_addr, profile, key_ref, enabled, created_at, updated_at`,
-		taskID, name, bindAddr, profile, "" /* key_ref 待 id 确定后更新 */,
+		taskID, name, bindAddr, profile, "", /* key_ref 待 id 确定后更新 */
 	).Scan(&l.ID, &l.TaskID, &l.Name, &l.BindAddr, &l.Profile, &l.KeyRef, &l.Enabled, &l.CreatedAt, &l.UpdatedAt)
 	if err != nil {
 		return nil, "", err
@@ -554,4 +554,15 @@ func (d *DB) ListenerPairCode(listenerID int64) (string, error) {
 		return "", err
 	}
 	return code, nil
+}
+
+// C2TaskBeaconID 返回任务所属 beacon（不存在时返回空串）。
+// 用于结果回传时的归属校验：beacon 只能回传自己的任务。
+func (d *DB) C2TaskBeaconID(taskID int64) (string, error) {
+	var beaconID string
+	err := d.QueryRow(`SELECT beacon_id FROM c2_tasks WHERE id=$1`, taskID).Scan(&beaconID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return beaconID, err
 }

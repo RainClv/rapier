@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
  *
  * 三种模式（设计口径见 design/ui-redesign/blueprint/DESIGN-SPEC.md）：
  * - scroll     ：普通列表 / 配置页。滚动交给 MainContent 的唯一滚动容器，页头本身不再 sticky 计算高度。
- * - fullHeight ：全高工作台（对话、任务详情、C2、审计复核）。高度由 flex 撑满，内部再分栏；
+ * - fullHeight ：全高工作台（对话、任务详情、审计复核）。高度由 flex 撑满，内部再分栏；
  *                页面自己必须保证每个分栏 `min-h-0`，不得再写 `calc(100svh - Xrem)`。
  * - fullBleed  ：自带完整头部分栏的特殊工作台。去掉外壳 padding 与滚动，页面接管全部空间。
  *

@@ -17,11 +17,11 @@ var writebackTools = map[string]bool{
 
 // TaskLiveness 是任务的活性摘要。
 type TaskLiveness struct {
-	ToolCallsRecent  int        `json:"tool_calls_recent"`   // 近窗口内 tool_use 总数
-	WritebacksRecent int        `json:"writebacks_recent"`   // 其中写回类调用数
-	LastWritebackAt  *time.Time `json:"last_writeback_at"`   // 最近一次写回时间（可能很早）
-	IdleRatio        float64    `json:"idle_ratio"`          // 1 - writebacks/tools，越接近 1 越空转
-	Spinning         bool       `json:"spinning"`            // 判定为空转
+	ToolCallsRecent  int        `json:"tool_calls_recent"` // 近窗口内 tool_use 总数
+	WritebacksRecent int        `json:"writebacks_recent"` // 其中写回类调用数
+	LastWritebackAt  *time.Time `json:"last_writeback_at"` // 最近一次写回时间（可能很早）
+	IdleRatio        float64    `json:"idle_ratio"`        // 1 - writebacks/tools，越接近 1 越空转
+	Spinning         bool       `json:"spinning"`          // 判定为空转
 	Note             string     `json:"note"`
 }
 

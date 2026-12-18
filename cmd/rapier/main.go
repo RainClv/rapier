@@ -17,9 +17,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/RainClv/rapier/internal/backup"
 	"github.com/RainClv/rapier/pkg/agent"
 	"github.com/RainClv/rapier/pkg/config"
-	"github.com/RainClv/rapier/internal/backup"
 	"github.com/RainClv/rapier/pkg/selfupdate"
 	"github.com/RainClv/rapier/pkg/server"
 )

@@ -1,9 +1,7 @@
 package server
 
 import (
-	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -11,12 +9,12 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/internal/auditctx"
 )
 
 // C2 管理 API（走平台 JWT，与 /c2/* beacon 端点分开）。
@@ -34,7 +32,7 @@ func (s *Server) registerC2Routes(mux *http.ServeMux) {
 	// 会话审批：注册即 pending，人工批准才上线；拒绝是终态。
 	mux.HandleFunc("POST /api/c2/beacons/{id}/approve", s.c2ApproveBeacon)
 	mux.HandleFunc("POST /api/c2/beacons/{id}/reject", s.c2RejectBeacon)
-	mux.HandleFunc("GET /api/c2/implant-build", s.c2ImplantBuild)
+	mux.HandleFunc("POST /api/c2/implant-build", s.c2ImplantBuild)
 	mux.HandleFunc("GET /api/c2/command-log", s.c2ListCommandLog)
 	mux.HandleFunc("GET /api/c2/command-log/verify", s.c2VerifyCommandLog)
 	mux.HandleFunc("GET /api/c2/command-log/by-hash", s.c2ListCommandLogByHash)
@@ -157,7 +155,7 @@ func (s *Server) c2EnqueueTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// C2 命令下发是独立于 agent 工具链的 HTTP 通道，过去绕过 steerHooks.PreToolUse
-	// 的四道闸门（全局熔断 / 授权时间窗 / 执行档位 / 阶段门 / 自保护 shell 判定）。
+	// 的几道闸门（授权时间窗 / 执行档位 / 阶段门 / 自保护 shell 判定）。
 	// 这里按 beacon→task 解析出任务配置，复用同源判定后再入队；拒绝时不写队列、
 	// 不写命令日志，并回 403 说明是任务边界而非技术故障。
 	allowed, reason := s.c2CommandGate(req.BeaconID, req.Cmd)
@@ -178,24 +176,6 @@ func (s *Server) c2EnqueueTask(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		log.Printf("[c2cmdlog] append dispatch failed: %v", err)
 	}
-	// 审计关联链：C2 命令过去只进独立命令日志，是审计孤岛。这里补写主链
-	// audit_events，关联号按 beacon 所属任务派生，让 run/model/tool/approval
-	// 与 C2 下发能在同一条哈希链上对账。默认链关闭时 AppendAuditEvent 直接返回。
-	if beacon, berr := s.m.pg.GetC2Beacon(req.BeaconID); berr == nil && beacon != nil && beacon.TaskID.Valid {
-		corr := auditctx.ForIntent(strconv.FormatInt(beacon.TaskID.Int64, 10), 0)
-		ev := &db.AuditEvent{
-			TaskID:        strconv.FormatInt(beacon.TaskID.Int64, 10),
-			IntentID:      0,
-			CorrelationID: corr,
-			Kind:          db.AuditToolCall,
-			ToolCallID:    "c2:" + strconv.FormatInt(t.ID, 10),
-			Detail:        "c2_enqueue dispatched command",
-			ResultHash:    c2CommandDigest(req.Cmd),
-		}
-		if aerr := s.m.pg.AppendAuditEvent(context.Background(), ev); aerr != nil {
-			log.Printf("[c2audit] append audit event failed: %v", aerr)
-		}
-	}
 	writeJSON(w, 200, map[string]any{"id": t.ID, "state": t.State, "beacon_id": t.BeaconID})
 }
 
@@ -206,12 +186,9 @@ func (s *Server) c2EnqueueTask(w http.ResponseWriter, r *http.Request) {
 const c2CommandToolName = "postex_cmd_record"
 
 // c2CommandGate 是 C2 命令下发的统一闸门，返回是否放行与拒绝原因。
-// 判定顺序与 steerHooks.PreToolUse 对齐：全局熔断 → 授权时间窗 → 执行档位
+// 判定顺序与 steerHooks.PreToolUse 对齐：授权时间窗 → 执行档位
 // → 阶段门 → 自保护/纪律。beacon 未审批或无归属任务时 fail-closed。
 func (s *Server) c2CommandGate(beaconID, cmd string) (bool, string) {
-	if msg, blocked := globalGuardBeforeTool(c2CommandToolName); blocked {
-		return false, "【全局熔断】" + msg
-	}
 	beacon, err := s.m.pg.GetC2Beacon(beaconID)
 	if err != nil {
 		return false, "【C2 闸门】查询 beacon 失败：" + err.Error()
@@ -265,13 +242,6 @@ func c2VerdictForTask(mode db.ExecMode, phase db.WorkflowPhase, winStart, winEnd
 		return false, "【工具纪律】" + v.Reason + "（本次命令未执行。换受控通道重做即可。）"
 	}
 	return true, ""
-}
-
-// c2CommandDigest 返回命令的 SHA-256 十六进制前缀，作为审计链 ResultHash，
-// 不把命令原文写进哈希链详情（原文已在 C2CommandLogEvent 里单独留存）。
-func c2CommandDigest(cmd string) string {
-	sum := sha256.Sum256([]byte(cmd))
-	return hex.EncodeToString(sum[:])
 }
 
 // c2Operator 从 JWT 里取下发者用户名；解析失败回退到固定管理员名。
@@ -427,15 +397,41 @@ func (s *Server) c2RejectBeacon(w http.ResponseWriter, r *http.Request) {
 
 // c2ImplantBuild 给出 implant 交叉编译命令（不直接执行构建，避免服务端起子进程）。
 func (s *Server) c2ImplantBuild(w http.ResponseWriter, r *http.Request) {
-	endpoint := r.URL.Query().Get("endpoint")
+	// master_key / pair_code 是 C2 凭据。过去走 GET query，会进反向代理访问日志、
+	// 浏览器历史与 Referer；改为 POST body 传输。
+	var body struct {
+		Endpoint  string `json:"endpoint"`
+		MasterKey string `json:"master_key"`
+		PairCode  string `json:"pair_code"`
+		Listener  string `json:"listener"`
+	}
+	if err := decode(r, &body); err != nil {
+		writeErr(w, 400, "请求体解析失败")
+		return
+	}
+	endpoint := body.Endpoint
 	if endpoint == "" {
 		endpoint = "http://127.0.0.1:8443"
 	}
-	key := r.URL.Query().Get("master_key")
-	pair := r.URL.Query().Get("pair_code")
-	lID := r.URL.Query().Get("listener")
+	key := body.MasterKey
+	pair := body.PairCode
+	lID := body.Listener
 	if key == "" || pair == "" {
 		writeErr(w, 400, "master_key 和 pair_code 必填（创建 listener 时返回）")
+		return
+	}
+	// 这些值来自查询参数，会被拼进给操作者的 go build 命令；只接受各自合法字符集，
+	// 杜绝在 -ldflags 或 shell 双引号里注入引号/命令替换。
+	if !implantEndpointRe.MatchString(endpoint) {
+		writeErr(w, 400, "endpoint 需为 http(s) URL，且只含主机名/地址/端口/路径安全字符")
+		return
+	}
+	if !isHexToken(key) || !isHexToken(pair) {
+		writeErr(w, 400, "master_key 与 pair_code 需为十六进制串")
+		return
+	}
+	if lID != "" && !isDigits(lID) {
+		writeErr(w, 400, "listener 需为数字 id")
 		return
 	}
 	ldflags := fmt.Sprintf("-X 'main.endpoint=%s' -X 'main.keyHex=%s' -X 'main.pairCode=%s' -X 'main.listenerID=%s'",
@@ -471,6 +467,36 @@ func nullTimeJSON(v sql.NullTime) any {
 	}
 	return v.Time.Format(timeFmt)
 }
+
+// implantEndpointRe 限定 implant 构建命令里的 endpoint 形态：http(s) URL，
+// 字符集排除引号、$、反引号、分号、空格等一切 shell 元字符。
+var implantEndpointRe = regexp.MustCompile(`^https?://[A-Za-z0-9.:\[\]_/-]{1,253}(\?[A-Za-z0-9=&_.%/-]*)?$`)
+
+func isHexToken(s string) bool {
+	if len(s) == 0 || len(s) > 128 || len(s)%2 != 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+func isDigits(s string) bool {
+	if s == "" || len(s) > 20 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func randomPair() string {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)

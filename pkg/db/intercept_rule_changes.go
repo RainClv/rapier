@@ -1,7 +1,7 @@
 package db
 
 // 拦截规则变更审计：append-only 哈希链，记录 create/update/delete/toggle。
-// 与 audit_events 的差别：规则变更是系统级操作，无 task/intent 上下文，故独立成链。
+// 规则变更是系统级操作，无 task/intent 上下文，故独立成链。
 // 链哈希只覆盖业务字段 + 前序哈希（不含 ts 与自增 id），读取侧可确定性重算、判定断链。
 
 import (
@@ -17,10 +17,10 @@ import (
 
 // RuleChangeAction 是规则变更的稳定动作契约，前端按它分组展示。
 const (
-	RuleChangeCreate  = "create"
-	RuleChangeUpdate  = "update"
-	RuleChangeDelete  = "delete"
-	RuleChangeToggle  = "toggle"
+	RuleChangeCreate = "create"
+	RuleChangeUpdate = "update"
+	RuleChangeDelete = "delete"
+	RuleChangeToggle = "toggle"
 )
 
 // RuleChangeScope 标识变更来自哪套规则表，前端按它分组。三套规则共用一条哈希链。

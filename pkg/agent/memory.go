@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/config"
 	"github.com/RainClv/rapier/internal/norma/memory"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
+	"github.com/RainClv/rapier/pkg/config"
 )
 
 // 跨任务长期记忆（R25/P19-2）。

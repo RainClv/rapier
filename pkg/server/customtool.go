@@ -17,11 +17,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/internal/execsandbox"
 	"github.com/RainClv/rapier/internal/netguard"
 	"github.com/RainClv/rapier/internal/norma/permission"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // 本文件实现自定义工具执行器。system=false 的 tools 行按
@@ -430,7 +430,9 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 	runEnv := append([]string(nil), sessionEnv...) // 会话代理 env
 	for k, v := range params {                     // 标量参数镜像成 TOOL_<NAME>
 		if sv, ok := scalarStr(v); ok {
-			runEnv = append(runEnv, "TOOL_"+strings.ToUpper(k)+"="+sv)
+			if name := envParamName(k); name != "" {
+				runEnv = append(runEnv, name+"="+sv)
+			}
 		}
 	}
 	progArgs := []string{tmp}
@@ -578,6 +580,29 @@ func valToStr(v any) string {
 	}
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// envParamName 把参数名转成安全的 TOOL_<NAME> 环境变量名。参数名来自模型
+// 生成的 JSON，含 =、NUL、换行或非字母数字字符时直接丢弃（不能破坏 env 条目，
+// 也不能通过同名覆盖会话 env）。
+func envParamName(k string) string {
+	if k == "" || len(k) > 64 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("TOOL_")
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			b.WriteByte(c - 32)
+		case c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_':
+			b.WriteByte(c)
+		default:
+			return ""
+		}
+	}
+	return b.String()
 }
 
 // scalarStr returns (string, true) for scalar values, ("", false) for arrays/objects.

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/db"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // P8-1 被动情报查询：免密钥外部源（crt.sh 证书透明度 / RDAP 注册信息）。

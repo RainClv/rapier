@@ -181,17 +181,7 @@ func originTrustedForThisHost(r *http.Request) bool {
 
 // sameOriginHost 判定两个 host[:port] 是否同源，忽略大小写与末尾点。
 // 端口是源的一部分：同机不同端口（localhost:3000 vs localhost:8091）仍算跨源——
-// 这正是本地部署里最典型的 CSRF 攻击面。缺省端口（80/443）与显式端口等价处理。
+// 这正是本地部署里最典型的 CSRF 攻击面。
 func sameOriginHost(a, b string) bool {
-	a = strings.TrimSuffix(a, ".")
-	b = strings.TrimSuffix(b, ".")
-	return strings.EqualFold(normalizeHostPort(a), normalizeHostPort(b))
-}
-
-// normalizeHostPort 把 host[:port] 归一：补全缺省端口，便于等价比较。
-func normalizeHostPort(h string) string {
-	if i := strings.IndexByte(h, ':'); i >= 0 {
-		return h // 已含端口，原样返回（大小写由调用方 EqualFold 处理）
-	}
-	return h // 无端口：与另一侧无端口比较即可，不臆测 scheme 补默认端口
+	return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
 }

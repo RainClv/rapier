@@ -6,11 +6,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/pkg/intercept"
 	"github.com/RainClv/rapier/internal/norma/agentcore"
 	"github.com/RainClv/rapier/internal/norma/harness"
 	"github.com/RainClv/rapier/internal/norma/llm"
+	"github.com/RainClv/rapier/pkg/db"
+	"github.com/RainClv/rapier/pkg/intercept"
 	"github.com/RainClv/rapier/pkg/sidequestion"
 )
 

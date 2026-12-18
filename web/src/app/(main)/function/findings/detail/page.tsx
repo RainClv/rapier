@@ -5,7 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { ArrowLeftIcon, ArrowUpRightIcon, ExternalLinkIcon, ShieldAlertIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowUpRightIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
@@ -23,6 +23,7 @@ import type { Finding, FindingStatus, Severity } from "@/lib/types";
 
 import { FindingLineageView } from "./lineage";
 import { FindingPostexArtifacts } from "./postex-artifacts";
+import { FindingReportPanel } from "./report-panel";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
 const FINDING_STATUSES: FindingStatus[] = [
@@ -92,9 +93,23 @@ function FindingDetailInner() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const contextTaskId = searchParams.get("context_task") ?? "";
+  const from = searchParams.get("from") ?? "";
+  const sub = searchParams.get("sub") ?? "";
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
-  const [tab, setTab] = React.useState("overview");
+  // ?tab=report 让旧报告页重定向与任务侧报告入口直接落到第三标签。
+  const [tab, setTab] = React.useState(() => (searchParams.get("tab") === "report" ? "report" : "overview"));
+
+  // 标签切换写回 URL，刷新后仍停在原标签；保留 id / context_task / from。
+  const changeTab = React.useCallback((next: string) => {
+    setTab(next);
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (next === "overview") params.delete("tab");
+    else params.set("tab", next);
+    const qs = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  }, []);
 
   const load = React.useCallback(() => {
     if (!id) {
@@ -110,6 +125,12 @@ function FindingDetailInner() {
   React.useEffect(() => {
     load();
   }, [load]);
+
+  // URL 带 tab=report（旧报告页重定向）时同步到第三标签，兼容组件复用。
+  React.useEffect(() => {
+    const t = searchParams.get("tab");
+    if (t === "report" || t === "lineage") setTab(t);
+  }, [searchParams]);
 
   const changeSeverity = React.useCallback(
     async (next: Severity) => {
@@ -145,14 +166,29 @@ function FindingDetailInner() {
     [finding, id],
   );
 
+  // 返回目标按来源还原：从任务详情「漏洞与复测」进来就回到同一个 view/sub，
+  // 从治理与报告进来仍回到 report，其余（全局漏洞列表）回到列表页。
+  const backIsTaskReport = from === "task-report" && !!contextTaskId;
+  const backIsTaskFindings = from === "task-findings" && !!contextTaskId;
+  const findingsSub = sub === "retests" ? "retests" : "findings";
+  let backLabel = "返回漏洞列表";
+  let backHref = "/function/findings";
+  if (backIsTaskReport) {
+    backLabel = "返回治理与报告";
+    backHref = `/function/tasks/detail?id=${encodeURIComponent(contextTaskId)}&view=report`;
+  } else if (backIsTaskFindings) {
+    backLabel = "返回漏洞与复测";
+    backHref = `/function/tasks/detail?id=${encodeURIComponent(contextTaskId)}&view=findings&sub=${findingsSub}`;
+  }
+
   if (!finding) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
         <p className="text-muted-foreground">{loaded ? `未找到漏洞 ${id}` : "加载中…"}</p>
         {loaded && (
           <Button asChild variant="outline">
-            <Link href="/function/findings">
-              <ArrowLeftIcon /> 返回漏洞列表
+            <Link href={backHref}>
+              <ArrowLeftIcon /> {backLabel}
             </Link>
           </Button>
         )}
@@ -163,16 +199,19 @@ function FindingDetailInner() {
   const title = finding.name || finding.vulnclass || "未分类";
   // 资产按 id 去重后再渲染：同一 id 出现两次会重复 key，页面上也是同一资产两遍。
   const assets = uniqueFindingAssets(finding.assets);
+  const taskHref = finding.task_id
+    ? `/function/tasks/detail?id=${encodeURIComponent(finding.task_id)}${from === "task-report" ? "&view=report" : ""}`
+    : "";
 
   return (
     <PageShell mode="fullHeight">
-      <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-0">
+      <Tabs value={tab} onValueChange={changeTab} className="flex min-h-0 flex-1 flex-col gap-0">
         {/* 紧凑头部：身份 + 主操作。严重度/状态/验证等编辑能力移到右侧栏，
           避免一排下拉与徽标挤在一起、窄屏换行成几排。 */}
         <header className="sticky top-0 z-10 flex shrink-0 flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
           <div className="flex items-start gap-2">
             <Button asChild variant="ghost" size="icon" className="mt-0.5 size-7">
-              <Link href="/function/findings" title="返回漏洞列表">
+              <Link href={backHref} title={backLabel}>
                 <ArrowLeftIcon />
               </Link>
             </Button>
@@ -194,8 +233,8 @@ function FindingDetailInner() {
               <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
                 {finding.task_id ? (
                   <Link
-                    href={`/function/tasks/detail?id=${finding.task_id}`}
-                    className="inline-flex max-w-[24rem] items-center gap-1 text-primary hover:underline"
+                    href={taskHref}
+                    className="text-primary inline-flex max-w-[24rem] items-center gap-1 hover:underline"
                     title={finding.task_description}
                   >
                     <span className="truncate">{finding.task_description || `任务 #${finding.task_id}`}</span>
@@ -219,27 +258,19 @@ function FindingDetailInner() {
                   报告待更新
                 </Badge>
               ) : null}
-              <Button asChild variant="outline" size="sm" title="前往报告页生成、复测与下载报告">
-                <Link
-                  href={`/function/findings/report?id=${encodeURIComponent(id)}${contextTaskId ? `&context_task=${encodeURIComponent(contextTaskId)}` : ""}`}
-                >
-                  <ExternalLinkIcon data-icon="inline-start" />
-                  查看报告
-                </Link>
-              </Button>
             </div>
           </div>
           <TabsList>
             <TabsTrigger value="overview">概览</TabsTrigger>
             <TabsTrigger value="lineage">链路图</TabsTrigger>
+            <TabsTrigger value="report">报告</TabsTrigger>
           </TabsList>
         </header>
 
         {/* Tab content —— fullHeight 页的外壳 overflow-hidden，滚动只在这个分栏里发生；
             min-h-0 让它在 flex 列里可被压缩到内容高度并产生滚动条，否则内容会被直接裁掉。 */}
         <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-6">
-          {/* 概览：只描述漏洞——摘要/元信息 + 证据与流量。报告与复现已移到独立报告页，
-            本页不再承载任何生成/复测/下载入口。 */}
+          {/* 概览：只描述漏洞——摘要/元信息 + 证据与流量。 */}
           <TabsContent value="overview" className="mt-0">
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
               {/* 左主区：证据与流量（关联流量 / 证据原文）。 */}
@@ -405,6 +436,16 @@ function FindingDetailInner() {
 
           <TabsContent value="lineage" className="mt-0">
             <FindingLineageView findingId={finding.id} />
+          </TabsContent>
+
+          <TabsContent value="report" className="mt-0">
+            <FindingReportPanel
+              findingId={id}
+              contextTaskId={contextTaskId}
+              from={from}
+              finding={finding}
+              onChanged={load}
+            />
           </TabsContent>
         </div>
       </Tabs>

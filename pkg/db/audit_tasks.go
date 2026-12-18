@@ -24,11 +24,11 @@ var (
 )
 
 type AuditTask struct {
-	ID             int64      `json:"id"`
-	Name           string     `json:"name"`
-	Description    string     `json:"description"`
-	SourcePath     string     `json:"source_path"`
-	Backend        string     `json:"backend"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	SourcePath  string `json:"source_path"`
+	Backend     string `json:"backend"`
 	// ExcludeDirs 是逗号分隔的排除目录（相对源码根）。空 = 不排除。
 	ExcludeDirs    string     `json:"exclude_dirs"`
 	Status         string     `json:"status"`

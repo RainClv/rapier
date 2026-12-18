@@ -59,19 +59,19 @@ var categoryByKey = map[string]string{
 
 	// 执行与验证
 	// 后渗透：登记/收证类（不执行命令，但属主动后渗透面，归入 execute）。
-	"postex_session_register":     CategoryExecute,
-	"postex_session_close":        CategoryExecute,
-	"postex_cmd_record":           CategoryExecute,
-	"postex_webshell_register":    CategoryExecute,
-	"postex_credential_store":     CategoryExecute,
-	"postex_foothold_register":    CategoryExecute,
-	"postex_foothold_cleanup":     CategoryExecute,
-	"postex_loot_record":          CategoryExecute,
-	"postex_status":               CategoryExecute,
-	"postex_channel_open":         CategoryExecute,
-	"postex_evasion_assert":       CategoryExecute,
-	"checkpoint_status":           CategoryRecord,
-	"checkpoint_mark":             CategoryRecord,
+	"postex_session_register":  CategoryExecute,
+	"postex_session_close":     CategoryExecute,
+	"postex_cmd_record":        CategoryExecute,
+	"postex_webshell_register": CategoryExecute,
+	"postex_credential_store":  CategoryExecute,
+	"postex_foothold_register": CategoryExecute,
+	"postex_foothold_cleanup":  CategoryExecute,
+	"postex_loot_record":       CategoryExecute,
+	"postex_status":            CategoryExecute,
+	"postex_channel_open":      CategoryExecute,
+	"postex_evasion_assert":    CategoryExecute,
+	"checkpoint_status":        CategoryRecord,
+	"checkpoint_mark":          CategoryRecord,
 	// 平台自身产物维护：只清理本任务工作目录内的中间垃圾，不触碰目标。
 	"cleanup_artifacts":           CategoryPlatform,
 	"honeypot_probe":              CategoryExecute,
@@ -120,7 +120,6 @@ var categoryByKey = map[string]string{
 
 	// 编排与调度
 	"add_task_hint":             CategoryOrchestrate,
-	"bind_finding_traffic":      CategoryOrchestrate,
 	"finding_report_context":    CategoryOrchestrate,
 	"get_finding_traffic":       CategoryOrchestrate,
 	"get_task_graph":            CategoryOrchestrate,
@@ -144,14 +143,14 @@ var categoryByKey = map[string]string{
 	"steer_work":                CategoryOrchestrate, // 控制面：向 work 注入指导，不写图（曾误归 record）
 	"update_finding_report":     CategoryOrchestrate,
 	// 单入口目标编排（goal_* + M7 转发工具）
-	"goal_open":          CategoryOrchestrate,
-	"goal_plan":          CategoryOrchestrate,
-	"goal_status":        CategoryOrchestrate,
-	"goal_settle":        CategoryOrchestrate,
-	"goal_abort":         CategoryOrchestrate,
-	"steer_task_work":    CategoryOrchestrate,
-	"regenerate_report":  CategoryOrchestrate,
-	"retest_finding":     CategoryOrchestrate,
+	"goal_open":         CategoryOrchestrate,
+	"goal_plan":         CategoryOrchestrate,
+	"goal_status":       CategoryOrchestrate,
+	"goal_settle":       CategoryOrchestrate,
+	"goal_abort":        CategoryOrchestrate,
+	"steer_task_work":   CategoryOrchestrate,
+	"regenerate_report": CategoryOrchestrate,
+	"retest_finding":    CategoryOrchestrate,
 
 	// 平台操作
 	"create_custom_tool":    CategoryPlatform,

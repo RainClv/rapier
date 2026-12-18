@@ -16,12 +16,11 @@ import (
 // UnlockSkill unlocks a named skill's MCPs — hosts call it to rebuild the unlock set
 // from history on a resumed session (design doc C2).
 type DeferredInfo struct {
-	FindingGuidance string            // derived from the final permitted tools, including DB overrides
-	CapabilityNote  string            // 能力说明尾块（如内置武器库纪律），仅在对应工具真的挂上时非空
-	Deferred        []string          // all MCP tool names (schema withheld)
-	GlobalNames     []string          // MCP names to list in the system-prompt block
-	Unlock          *actool.UnlockSet // shared call-gate; nil when no MCP tools
-	UnlockSkill     func(skillName string)
+	CapabilityNote string            // 能力说明尾块（如内置武器库纪律），仅在对应工具真的挂上时非空
+	Deferred       []string          // all MCP tool names (schema withheld)
+	GlobalNames    []string          // MCP names to list in the system-prompt block
+	Unlock         *actool.UnlockSet // shared call-gate; nil when no MCP tools
+	UnlockSkill    func(skillName string)
 	// ListedSkills 是本次装配常驻列出的技能数（index-only 不计），供能力面 telemetry。
 	// 0 表示未装配技能——与"装配了 0 个"语义相同，不影响判据。
 	ListedSkills int
@@ -64,8 +63,8 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	if ToolResolve != nil {
 		out = ToolResolve(ctx, agentKey, out)
 	}
-	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
-	// 能力说明尾块：与 FindingGuidance 同一条思路——只在「该工具真的在这套装配里」时
+	out = filterFindingWorkflowTools(agentKey, out)
+	// 能力说明尾块：只在「该工具真的在这套装配里」时
 	// 才注入，DB 把 kb_search 从某 agent 解绑后，提示词里也不会再出现查库指令。
 	if hasTool(out, kbToolName) {
 		def.CapabilityNote += kbCapabilityNote()

@@ -208,7 +208,10 @@ func (s *ExplorationStore) Root() (description, goal string, err error) {
 
 // AddNode writes a typed reasoning node with optional anchors to asset ids.
 func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
-	raw, _ := json.Marshal(payload)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, fmt.Errorf("AddNode: 编码 payload 失败: %w", err)
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -522,7 +525,7 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	// 载入全图节点(判 protected)与边(算向下可达 + 父集)。图规模对真实任务很小。
 	kind := map[int64]string{}
 	protected := map[int64]bool{}
-	nrows, err := tx.Query(`SELECT id, kind, state FROM exploration_nodes WHERE exploration_id=$1`, s.expID)
+	nrows, err := tx.Query(`SELECT id, kind, state FROM exploration_nodes WHERE exploration_id=$1 FOR SHARE`, s.expID)
 	if err != nil {
 		return out, err
 	}
@@ -545,7 +548,7 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 
 	parentsOf := map[int64][]int64{} // dst -> 所有指向它的边的 src(任意 rel,含 covers:被 digest 覆盖的成员因此有 digest 父而被保留)
 	downOf := map[int64][]int64{}    // src -> 沿 yields/derived_from 的向下邻居
-	erows, err := tx.Query(`SELECT src_id, rel, dst_id FROM exploration_edges WHERE exploration_id=$1`, s.expID)
+	erows, err := tx.Query(`SELECT src_id, rel, dst_id FROM exploration_edges WHERE exploration_id=$1 FOR SHARE`, s.expID)
 	if err != nil {
 		return out, err
 	}
@@ -588,6 +591,33 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 					changed = true
 				}
 			}
+		}
+	}
+
+	// 删除前重校验独占性：算 del 集到真正 DELETE 之间，另一个事务可能已提交
+	// 一条来自删除集之外父节点的新边（FOR SHARE 锁不住尚未存在的行）。若某个
+	// 待删节点现在有了集合外的父，说明它已成为共享节点，中止让调用方重试，
+	// 否则会误删别的分支仍在引用的节点、留下断链。
+	delIDs := make([]int64, 0, len(del))
+	for nid := range del {
+		delIDs = append(delIDs, nid)
+	}
+	for _, nid := range delIDs {
+		// The root intent is deleted unconditionally; its parent is the protected
+		// origin fact, which is legitimately outside del. Exclusive-parent checks
+		// apply only to nodes that entered del via downward cascade.
+		if nid == id || protected[nid] {
+			continue
+		}
+		var outsideParent int64
+		err := tx.QueryRow(`SELECT src_id FROM exploration_edges
+			WHERE exploration_id=$1 AND dst_id=$2 AND NOT (src_id = ANY($3::bigint[])) LIMIT 1`,
+			s.expID, nid, delIDs).Scan(&outsideParent)
+		if err == nil {
+			return out, fmt.Errorf("intent cleanup aborted: node %d gained outside parent %d concurrently", nid, outsideParent)
+		}
+		if err != sql.ErrNoRows {
+			return out, err
 		}
 	}
 

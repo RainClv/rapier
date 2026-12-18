@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
+	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/pkg/agent"
 	"github.com/RainClv/rapier/pkg/db"
-	actool "github.com/RainClv/rapier/internal/norma/tool"
 )
 
 // findingReportContextPreviewBudget bounds one context call's traffic evidence.
@@ -51,7 +51,7 @@ func (s *Server) findingReportContextTools() []actool.CoreTool {
 
 func (s *Server) toolFindingReportContext() actool.CoreTool {
 	return roTool("finding_report_context",
-		"一次读取漏洞写报告所需的全部上下文：用 task_id + finding_node_id（report_finding 返回的第一行数字）定位；内部解析独立 finding_id，返回节点详情、finding 记录、证据 version、已绑定流量清单与正文预览、以及产出该漏洞的 work 步骤摘要与关键回显片段。只读，不访问目标。这是写报告的默认且通常唯一的取证调用：流量预览与 work 回显片段已足够写正文，不要用 get_finding_traffic / traffic_get / 本地文件去逐条补读；仅当预览标记截断且那段是核心证明，或需要补绑新流量时，才走对应例外。保存报告时把返回的 evidence_version 原样传给 update_finding_report（补绑后必须先重读 get_finding_traffic 取最新 version）。",
+		"一次读取漏洞写报告所需的全部上下文：用 task_id + finding_node_id（report_finding 返回的第一行数字）定位；内部解析独立 finding_id，返回节点详情、finding 记录、证据 version、已绑定流量清单与正文预览、以及产出该漏洞的 work 步骤摘要与关键回显片段。只读，不访问目标。这是写报告的默认且通常唯一的取证调用：流量预览与 work 回显片段已足够写正文，不要用 get_finding_traffic / traffic_get / 本地文件去逐条补读；仅当预览标记截断且那段是核心证明时，才用 get_finding_traffic 分段读那一条。证据以本结果返回的绑定清单为准，不补绑、不为凑包重新探测。保存报告时把返回的 evidence_version 原样传给 update_finding_report。",
 		objSchema(map[string]any{
 			"task_id":         strParam("漏洞所属任务的 id（触发上下文的「任务: #<id>」）"),
 			"finding_node_id": map[string]any{"type": "integer", "description": "report_finding 返回形如 finding recorded: <id> 的探索节点 id；不是 JSON 里的 finding_id"},
@@ -201,7 +201,7 @@ func (s *Server) toolFindingReportContext() actool.CoreTool {
 				"tool":             "update_finding_report",
 				"finding_id":       nodeID,
 				"evidence_version": trafficOut["version"],
-				"note":             "若调用 bind_finding_traffic 补绑流量，必须重新 get_finding_traffic 取最新 version；仅分段读正文不改变 version，直接用这里的 evidence_version 写报告即可。",
+				"note":             "证据以本结果返回的绑定清单为准，不补绑、不为凑包重新探测；直接用这里的 evidence_version 写报告即可。",
 			}
 
 			related := map[string]any{
@@ -272,8 +272,8 @@ func (s *Server) toolFindingReportContext() actool.CoreTool {
 
 // seedFindingReportContext makes the new tool available on existing databases,
 // binds it to reporter only, and removes the old read tools the reporter prompt
-// no longer uses. get_finding_traffic / bind_finding_traffic stay: traffic
-// binding still needs a fresh version read after bind_finding_traffic.
+// no longer uses. get_finding_traffic stays for the truncated-preview exception;
+// bind_finding_traffic is gone with the Agent auto-binding feature.
 func (s *Server) seedFindingReportContext() {
 	const flag = "finding_report_context_v1"
 	t := s.toolFindingReportContext()
@@ -289,10 +289,11 @@ func (s *Server) seedFindingReportContext() {
 		return
 	}
 	ok := true
-	// These two tools still point at the old read chain in pre-P1 rows; refresh
-	// their code defaults once so the model is told to use finding_report_context
-	// and the returned finding_id instead.
-	for _, dep := range []actool.CoreTool{s.toolGetFindingTraffic(), s.toolBindFindingTraffic()} {
+	// get_finding_traffic still points at the old read chain in pre-P1 rows; refresh
+	// its code default once so the model is told to use finding_report_context
+	// and the returned finding_id instead. bind_finding_traffic is gone with the
+	// Agent auto-binding feature.
+	for _, dep := range []actool.CoreTool{s.toolGetFindingTraffic()} {
 		depSchema, _ := json.Marshal(dep.InputSchema())
 		if err := s.m.pg.RefreshToolDefaults(dep.Name(), dep.Description(), depSchema); err != nil {
 			log.Printf("[tools] 刷新 %s 描述失败: %v", dep.Name(), err)
@@ -300,7 +301,7 @@ func (s *Server) seedFindingReportContext() {
 		}
 	}
 	if err := s.m.pg.AddAgentToToolBinding("reporter", []string{
-		"finding_report_context", "get_finding_traffic", "bind_finding_traffic", "update_finding_report",
+		"finding_report_context", "get_finding_traffic", "update_finding_report",
 	}); err != nil {
 		log.Printf("[tools] 绑定 reporter 证据工具失败: %v", err)
 		ok = false

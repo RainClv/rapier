@@ -1,10 +1,10 @@
 package db
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -525,7 +525,7 @@ type Agent struct {
 	LLMProfileID     *int64 `json:"llm_profile_id"`    // 绑定的 LLM 配置;nil=跟随任务/会话 pin,再回退全局激活
 	MaxTurns         int    `json:"max_turns"`         // 单次运行最大轮次;0=不限制
 	RunSecs          int    `json:"run_seconds"`       // worker 单次运行墙钟上限(秒);0=不限制
-	WebSearch        bool   `json:"web_search"`        // 是否启用网络搜索(受系统全局开关门控)
+	WebSearch        bool   `json:"web_search"`        // 遗留列(web_search 模块已移除)，保留仅为存量库兼容
 	InteractiveShell bool   `json:"interactive_shell"` // 是否启用交互式 shell(持久 PTY 会话工具族)
 	WrapupPrompt     string `json:"wrapup_prompt"`     // 收尾提示词(超时/步数耗尽时的 settlement 提示);空=用代码内置默认
 	WrapupMaxTurns   int    `json:"wrapup_max_turns"`  // 收尾阶段自身的轮数预算;0=用代码内置默认(按 agent)
@@ -712,13 +712,6 @@ func lockLLMProfileForReference(tx *sql.Tx, profileID *int64) error {
 	return nil
 }
 
-// SetAgentWebSearch toggles whether an agent uses network search (still gated by
-// the global web-search master switch + backend/key config).
-func (d *DB) SetAgentWebSearch(key string, on bool) error {
-	_, err := d.Exec(`UPDATE agents SET web_search=$1 WHERE key=$2`, on, key)
-	return err
-}
-
 // SetAgentInteractiveShell toggles whether an agent gets the interactive shell
 // (持久 PTY 会话) tool family + Bash 提示词联动.
 func (d *DB) SetAgentInteractiveShell(key string, on bool) error {
@@ -818,15 +811,24 @@ func (d *DB) CurrentPrompt(agentID int64) (string, error) {
 // SeedTool's first-insert-only philosophy: a user's edited prompt is never
 // clobbered on restart. Idempotent — a no-op once any version exists.
 func (d *DB) SeedPromptIfEmpty(agentID int64, tmpl string) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// FOR UPDATE holds the same row lock as SavePrompt across the check+insert,
+	// so two concurrent first boots can't both see NULL and seed duplicate v1/v2.
 	var cur sql.NullInt64
-	if err := d.QueryRow(`SELECT current_prompt_id FROM agents WHERE id=$1`, agentID).Scan(&cur); err != nil {
+	if err := tx.QueryRow(`SELECT current_prompt_id FROM agents WHERE id=$1 FOR UPDATE`, agentID).Scan(&cur); err != nil {
 		return err
 	}
 	if cur.Valid {
 		return nil // already seeded or user-edited → leave it
 	}
-	_, err := d.SavePrompt(agentID, tmpl, "内置默认", "system")
-	return err
+	if _, err := savePromptLocked(tx, agentID, tmpl, "内置默认", "system"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ResetPromptToDefault appends the code-default template as a new version and
@@ -842,6 +844,28 @@ func (d *DB) SavePrompt(agentID int64, template, note, by string) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	// Lock the agent row first: max(version)+1 computed without the lock lets
+	// two concurrent saves pick the same version and collide on the unique key.
+	// Every writer of this agent's versions serialises on this row lock.
+	if err := lockAgentRow(tx, agentID); err != nil {
+		return 0, err
+	}
+	ver, err := savePromptLocked(tx, agentID, template, note, by)
+	if err != nil {
+		return 0, err
+	}
+	return ver, tx.Commit()
+}
+
+// lockAgentRow serialises all prompt-version writers for one agent.
+func lockAgentRow(tx *sql.Tx, agentID int64) error {
+	var id int64
+	return tx.QueryRow(`SELECT id FROM agents WHERE id=$1 FOR UPDATE`, agentID).Scan(&id)
+}
+
+// savePromptLocked appends a version on a transaction that already holds the
+// agent row lock. Shared with SeedPromptIfEmpty so its check+insert is atomic.
+func savePromptLocked(tx *sql.Tx, agentID int64, template, note, by string) (int, error) {
 	var ver int
 	if err := tx.QueryRow(`SELECT COALESCE(max(version),0)+1 FROM agent_prompts WHERE agent_id=$1`, agentID).Scan(&ver); err != nil {
 		return 0, err
@@ -855,7 +879,7 @@ func (d *DB) SavePrompt(agentID int64, template, note, by string) (int, error) {
 	if _, err := tx.Exec(`UPDATE agents SET current_prompt_id=$1 WHERE id=$2`, pid, agentID); err != nil {
 		return 0, err
 	}
-	return ver, tx.Commit()
+	return ver, nil
 }
 
 // promptContentHash 返回 prompt 内容的稳定 sha256（hex），用于版本注册与变更回归。
@@ -957,11 +981,51 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 		return nil, err
 	}
 	rows.Close() // free the connection before the per-server tool-cache queries below
-	// Attach each server's cached tool names (best-effort; empty until discovered).
+	// Attach each server's cached tool names with ONE query instead of one per
+	// server: the MCP page, the agent assembly and the proxy sync all call this
+	// on the request path, and a dozen servers used to mean a dozen round trips.
+	byServer := d.mcpToolNamesByServer()
 	for _, m := range out {
-		m.Tools, _ = d.MCPToolNames(m.ID)
+		m.Tools = byServer[m.ID]
 	}
 	return out, nil
+}
+
+// GetMCPByName returns one MCP server by name, or nil when no row matches.
+// Callers that only care about a single well-known server (the seeded browser
+// MCP) use it instead of listing every server plus every cached tool.
+func (d *DB) GetMCPByName(name string) (*MCPServer, error) {
+	row := d.QueryRow(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure FROM mcp_servers WHERE name=$1`, name)
+	var m MCPServer
+	var args, env []byte
+	if err := row.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	m.Args, m.Env = json.RawMessage(args), json.RawMessage(env)
+	m.Tools, _ = d.MCPToolNames(m.ID)
+	return &m, nil
+}
+
+// mcpToolNamesByServer returns server_id → cached tool names in one query.
+func (d *DB) mcpToolNamesByServer() map[int64][]string {
+	out := map[int64][]string{}
+	rows, err := d.Query(`SELECT server_id, tool_name FROM mcp_tools_cache ORDER BY server_id, tool_name`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var serverID int64
+		var name string
+		if err := rows.Scan(&serverID, &name); err != nil {
+			return out
+		}
+		out[serverID] = append(out[serverID], name)
+	}
+	return out
 }
 
 // MCPToolNames returns the cached tool names for a server (empty until discovered).

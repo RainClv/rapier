@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/RainClv/rapier/pkg/db"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // M7 转发工具：让唯一会话里一句话就能触发报告重生成 / 漏洞复测 / 运行中意图纠偏。
@@ -60,7 +60,9 @@ func (s *Server) toolRegenerateReport() actool.CoreTool {
 			"finding_id": strParam("漏洞 finding id"),
 		}, "finding_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			var a struct{ FindingID string `json:"finding_id"` }
+			var a struct {
+				FindingID string `json:"finding_id"`
+			}
 			_ = json.Unmarshal(in, &a)
 			id, err := strconv.ParseInt(a.FindingID, 10, 64)
 			if err != nil || id <= 0 {

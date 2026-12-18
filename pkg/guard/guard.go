@@ -10,12 +10,14 @@ package guard
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/intercept"
 	"github.com/RainClv/rapier/internal/norma/hook"
+	"github.com/RainClv/rapier/pkg/intercept"
 )
 
 // AuditEntry records one gated tool call.
@@ -70,11 +72,34 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 		_ = json.Unmarshal(ev.Input, &in)
 		cmd = in.Command
 	case "shell_send":
+		// 交互 shell 的输入可来自 text/paste/hex 三个字段。审计日志必须记录实际送入
+		// PTY 的内容，否则 paste 大段命令或 hex 编码命令在审计里完全不可见。
 		var in struct {
-			Text string `json:"text"`
+			Text  string   `json:"text"`
+			Paste string   `json:"paste"`
+			Hex   []string `json:"hex"`
 		}
 		_ = json.Unmarshal(ev.Input, &in)
-		cmd = in.Text
+		parts := []string{}
+		if in.Text != "" {
+			parts = append(parts, in.Text)
+		}
+		if in.Paste != "" {
+			parts = append(parts, in.Paste)
+		}
+		if len(in.Hex) > 0 {
+			var raw []byte
+			for _, h := range in.Hex {
+				var b int
+				if _, err := fmt.Sscanf(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(h)), "0x"), "%02x", &b); err == nil {
+					raw = append(raw, byte(b))
+				}
+			}
+			if len(raw) > 0 {
+				parts = append(parts, string(raw))
+			}
+		}
+		cmd = strings.Join(parts, "\n")
 	}
 	g.record(ev.ToolName, "allow", "", cmd)
 	return g.applyIntercept(ctx, ev)

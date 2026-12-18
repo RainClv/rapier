@@ -26,12 +26,12 @@ type Scheduler struct {
 }
 
 const (
-	schedKeyLastFinding    = "last_finding_id"    // watermark: max finding node id fired for
-	schedKeyFiredGoals     = "fired_goals"        // JSON array of goal node ids already fired
-	schedKeyLastTimeout    = "last_timeout_id"    // watermark: max task id fired for task timeout
-	schedKeyLastToolCall   = "last_toolcall_id"   // watermark: max activity id fired for tool call
-	schedKeyLastTaskCreate = "last_taskcreate_id" // watermark: max task id fired for task create
-	schedKeyLastStall      = "last_stall_event_id" // watermark: max run_events id fired for task stall
+	schedKeyLastFinding    = "last_finding_id"      // watermark: max finding node id fired for
+	schedKeyFiredGoals     = "fired_goals"          // JSON array of goal node ids already fired
+	schedKeyLastTimeout    = "last_timeout_id"      // watermark: max task id fired for task timeout
+	schedKeyLastToolCall   = "last_toolcall_id"     // watermark: max activity id fired for tool call
+	schedKeyLastTaskCreate = "last_taskcreate_id"   // watermark: max task id fired for task create
+	schedKeyLastStall      = "last_stall_event_id"  // watermark: max run_events id fired for task stall
 	schedKeyLastBudget     = "last_budget_event_id" // watermark: max run_events id fired for budget exhausted
 )
 

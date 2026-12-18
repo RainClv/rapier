@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/RainClv/rapier/pkg/db"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // AuditTaskCreator 是「对话建审计任务」的窄接口，由 server 注入。

@@ -21,7 +21,7 @@ import (
 //
 // 语义（与 ApplyTaskAdmission 对齐）：
 //   - status: 终态（done/failed/timeout）→ running；否则保持
-//   - paused=false, pause_reason=''（解除用户暂停粘性）
+//   - paused=false, pause_reason=”（解除用户暂停粘性）
 //   - 重置 first_run_at / deadline_at：下一轮重新领满 timeout 预算
 //   - queued 交给并发上限裁决（超限则排队，不丢任务）
 //

@@ -27,19 +27,19 @@ func main() {
 	defer d.Close()
 	fmt.Printf("DSN source: %s\nnow: %s\n\n", src, time.Now().Format(time.RFC3339))
 
-	// 开关
+	// 历史值：能力已恒开启，DB 里的旧 postex_enabled 不再参与门控，仅作参考
 	var enabled string
 	if err := d.QueryRow(`SELECT value FROM settings WHERE key='postex_enabled'`).Scan(&enabled); err != nil {
-		enabled = "(未设置,默认 false)"
+		enabled = "(未设置)"
 	}
-	fmt.Printf("postex_enabled = %s\n\n", enabled)
+	fmt.Printf("postex_enabled(历史值,不参与门控) = %s\n\n", enabled)
 
 	type task struct {
-		id, expID int64
-		name      string
-		status    string
+		id, expID            int64
+		name                 string
+		status               string
 		authzStart, authzEnd sql.NullTime
-		created   time.Time
+		created              time.Time
 	}
 	rows, err := d.Query(`SELECT id, exploration_id, name, status, authz_window_start, authz_window_end, created_at
 FROM tasks WHERE deleted_at IS NULL AND status IN ('created','running','paused')

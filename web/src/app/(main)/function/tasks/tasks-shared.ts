@@ -122,9 +122,9 @@ export function taskControlAction(status: TaskStatus): "pause" | "resume" | null
   return null;
 }
 
-export type TaskSortField = "id" | "created" | "duration" | "status";
+export type TaskSortField = "id" | "name" | "created" | "duration" | "status";
 
-export const TASK_SORT_FIELDS: readonly TaskSortField[] = ["id", "created", "duration", "status"];
+export const TASK_SORT_FIELDS: readonly TaskSortField[] = ["id", "name", "created", "duration", "status"];
 export const TASK_SORT_PREFERENCE_KEY = "rapier_task_list_sort";
 export const TASK_FILTER_PREFERENCE_KEY = "rapier_task_list_filters";
 
@@ -132,8 +132,8 @@ export const TASK_FILTER_PREFERENCE_KEY = "rapier_task_list_filters";
 // 勾选、操作两列始终保留；其余列可按需隐藏，ID 独立成列并默认展示。
 export const TASK_COLUMNS = [
   { key: "id", label: "ID" },
-  { key: "task", label: "任务" },
-  { key: "goal", label: "目标" },
+  { key: "task", label: "任务名称" },
+  { key: "goal", label: "任务目标" },
   { key: "status", label: "状态" },
   { key: "progress", label: "目标进度" },
   { key: "findings", label: "漏洞" },
@@ -142,7 +142,8 @@ export const TASK_COLUMNS = [
 ] as const;
 export type TaskColumnKey = (typeof TASK_COLUMNS)[number]["key"];
 export const TASK_COLUMN_VISIBILITY_KEY = "rapier_task_list_columns";
-export const TASK_COLUMN_WIDTHS_KEY = "rapier_task_list_column_widths";
+// v2：旧的列宽偏好会把新的默认列宽（尤其操作列）覆盖掉，换 key 让新默认值生效。
+export const TASK_COLUMN_WIDTHS_KEY = "rapier_task_list_column_widths_v2";
 export const TASK_COLUMN_DEFAULTS: Record<TaskColumnKey, number> = {
   id: 72,
   task: 260,
@@ -186,6 +187,13 @@ export function compareTasks(
 
   let compared = 0;
   switch (field) {
+    case "name":
+      compared = (left.name || left.description || left.id).localeCompare(
+        right.name || right.description || right.id,
+        undefined,
+        { numeric: true, sensitivity: "base" },
+      );
+      break;
     case "created":
       compared = taskCreatedUnix(left) - taskCreatedUnix(right);
       break;

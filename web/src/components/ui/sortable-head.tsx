@@ -16,7 +16,7 @@ export function SortableHead<Field extends string>({
   label,
   activeField,
   direction,
-  align = "left",
+  align = "center",
   className,
   resize,
   columnKey,
@@ -26,7 +26,7 @@ export function SortableHead<Field extends string>({
   label: string;
   activeField: Field | null;
   direction: SortDirection;
-  align?: "left" | "right";
+  align?: "left" | "center" | "right";
   className?: string;
   /** 列宽拖拽把手，塞在单元格右边缘（绝对定位，不参与排序按钮的点击）。 */
   resize?: React.ReactNode;
@@ -51,6 +51,7 @@ export function SortableHead<Field extends string>({
         className={cn(
           "group/sort inline-flex h-full w-full items-center gap-1 outline-none focus-visible:underline",
           align === "right" && "justify-end",
+          align === "center" && "justify-center",
         )}
         aria-label={actionLabel}
         onClick={() => onSort(field)}

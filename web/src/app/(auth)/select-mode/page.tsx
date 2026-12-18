@@ -26,7 +26,7 @@ const MODE_CARDS: {
     title: "渗透测试平台",
     en: "PENTEST",
     desc: "指挥作战闭环：任务编排、多 Agent 实时会话、资产与证据、漏洞验证与人工审批。",
-    tags: ["任务", "C2", "流量取证", "审批中心"],
+    tags: ["任务", "流量取证", "审批中心"],
     icon: Radar,
   },
   {

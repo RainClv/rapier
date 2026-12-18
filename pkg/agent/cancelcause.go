@@ -43,11 +43,6 @@ var (
 		"任务到达 timeout 后等待正在运行的 Worker 优雅收尾，但 90 秒 drain 宽限仍不足，因此执行硬取消；意图会标记为 exhausted，收尾阶段已经写入的事实和资产会保留")
 	AbortBudgetExhausted = cause("budget_exhausted", "任务金额预算已用尽",
 		"任务的累计 LLM 花费达到配置的金额上限（settings.task_budget_usd），引擎停止派发新的规划轮并取消仍在运行的 Worker。已经写入的事实、漏洞与资产全部保留；调整预算或补充定价后恢复任务即可继续")
-	// AbortKillSwitch 是全局熔断（P0-2）暂停在途任务的具名原因。与用户暂停分开，
-	// 便于前端和 run_events 区分" operator 停的"和"全局护栏停的"。
-	AbortKillSwitch = cause("kill_switch", "全局熔断暂停了任务",
-		"管理员触发全局 Kill Switch，或任务的爆炸半径预算到点。所有在途 Worker 被取消、后续工具调用被前置拦截；已写入的事实、漏洞与资产全部保留，管理员解除熔断后需手动恢复任务")
-
 	// Per-work context.
 	AbortKilledByPlanner = cause("killed_by_planner", "规划者终止了这条意图",
 		"规划者调用 kill_work 主动终止了这条意图，通常表示方向跑偏或已无继续价值；意图会标记为 stopped，不会自动重新领取")

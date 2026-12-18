@@ -19,26 +19,17 @@ import type {
   AuditCandidate,
   AuditCandidateInput,
   AuditCandidateStats,
-  AuditChainResult,
-  AuditOrphanReport,
   AuditReport,
   AuditReportInput,
   AuditReportWithTask,
   AuditScan,
   AuditScanProgress,
   AuditTask,
-  AuditVerifyResult,
   Authorization,
   AuthorizationResponse,
   AuthStatus,
   BatchCategoryItem,
   BatchControlItem,
-  C2Beacon,
-  C2CommandLogEvent,
-  C2Listener,
-  C2Result,
-  C2ResultBody,
-  C2Task,
   ChatAttachment,
   CommandRecord,
   Company,
@@ -63,9 +54,10 @@ import type {
   FindingTraffic,
   FindingTrafficDetail,
   FrontierProjection,
-  GlobalGuardStatus,
   GovernanceEvent,
   GovernanceVerify,
+  GrowthCandidate,
+  GrowthSummary,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -73,6 +65,8 @@ import type {
   InterceptPending,
   InterceptRule,
   JudgeConfig,
+  JudgeInsights,
+  JudgeLatencyStats,
   JudgeUsage,
   KBIntelFetchResult,
   KBIntelItem,
@@ -101,7 +95,6 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
-  PayloadCatalogue,
   PostexArtifact,
   PostexCredential,
   PostexEntry,
@@ -112,14 +105,12 @@ import type {
   PostexWebshell,
   PromptVar,
   PromptVersion,
-  RenderedPayload,
   ReportRegenBatchRequest,
   ReportRegenBatchResult,
   ReportRegenBatchStatus,
   ReproductionShotMeta,
   ReproductionStep,
   RuleChange,
-  RuleVersion,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -582,7 +573,7 @@ export const api = {
     ),
   // 当前 scope 视图（v4 P1）：执行档位/阶段/授权窗/范围规则反向暴露。
   taskScopeView: (id: string) => get<Record<string, unknown>>(`/tasks/${id}/scope-view`),
-  // 后渗透账本（默认关闭，未启用时 enabled=false，前端只显示空态）。
+  // 后渗透账本（系统能力恒开启；前端不提供开关）。
   postexSummary: (id: string) => get<PostexSummary>(`/tasks/${id}/postex`),
   postexSessions: (id: string) => get<{ items: PostexSession[] }>(`/tasks/${id}/postex/sessions`),
   postexCredentials: (id: string) => get<{ items: PostexCredential[] }>(`/tasks/${id}/postex/credentials`),
@@ -640,58 +631,9 @@ export const api = {
   ) => put<{ id: number; updated: boolean }>(`/tasks/${id}/postex/webshells/${wid}`, body),
   postexWebshellDelete: (id: string, wid: number) =>
     del<{ id: number; deleted: boolean }>(`/tasks/${id}/postex/webshells/${wid}`),
-  // C2 控制：listener/beacon/task/result + implant 构建命令。
-  c2Listeners: () => get<{ items: C2Listener[] }>("/c2/listeners"),
-  c2CreateListener: (body: { task_id?: number; name: string; bind_addr: string; profile?: string }) =>
-    post<{ id: number; name: string; bind_addr: string; master_key: string; pair_code: string; note: string }>(
-      "/c2/listeners",
-      body,
-    ),
-  // 删除监听器（级联删除其会话/任务/结果，并清主密钥）
-  c2DeleteListener: (id: number) =>
-    del<{ id: number; deleted: boolean; beacons_deleted: number; note: string }>(`/c2/listeners/${id}`),
-  c2Beacons: (taskID?: number) => get<{ items: C2Beacon[] }>(`/c2/beacons${taskID ? `?task_id=${taskID}` : ""}`),
-  c2Tasks: (beaconID?: string) =>
-    get<{ items: C2Task[] }>(`/c2/tasks${beaconID ? `?beacon_id=${encodeURIComponent(beaconID)}` : ""}`),
-  c2EnqueueTask: (body: { beacon_id: string; cmd: string; shell?: string; timeout?: number }) =>
-    post<{ id: number; state: string; beacon_id: string }>("/c2/tasks", body),
-  c2Results: (beaconID?: string) =>
-    get<{ items: C2Result[] }>(`/c2/results${beaconID ? `?beacon_id=${encodeURIComponent(beaconID)}` : ""}`),
-  c2KillBeacon: (id: string) =>
-    post<{ beacon_id: string; state: string }>(`/c2/beacons/${encodeURIComponent(id)}/kill`, {}),
-  // 会话审批：注册即 pending，人工批准才上线；拒绝是终态（token 会被换掉）。
-  c2ApproveBeacon: (id: string) =>
-    post<{ beacon_id: string; state: string }>(`/c2/beacons/${encodeURIComponent(id)}/approve`, {}),
-  c2RejectBeacon: (id: string, reason?: string) =>
-    post<{ beacon_id: string; state: string }>(`/c2/beacons/${encodeURIComponent(id)}/reject`, {
-      reason: reason ?? "",
-    }),
-  // 回显正文（列表只回哈希）
-  c2ResultBody: (id: number) => get<C2ResultBody>(`/c2/results/${id}/body`),
-  // 载荷目录与渲染（固定模板 + 校验过的 ip/port，不接受自由片段）
-  c2Payloads: () => get<PayloadCatalogue>("/c2/payloads"),
-  c2RenderPayload: (body: { shell: string; ip: string; port: number; encoding?: string; platform?: string }) =>
-    post<RenderedPayload>("/c2/payloads/render", body),
-  // C2 命令执行审计链（append-only 哈希链）。
-  c2CommandLog: (beaconID?: string, limit = 200) =>
-    get<{ items: C2CommandLogEvent[] }>(
-      `/c2/command-log?limit=${limit}${beaconID ? `&beacon_id=${encodeURIComponent(beaconID)}` : ""}`,
-    ),
-  c2VerifyCommandLog: (beaconID?: string) =>
-    get<{ broken_at: number; bad_signature_at: number; signed: boolean; ok: boolean }>(
-      `/c2/command-log/verify${beaconID ? `?beacon_id=${encodeURIComponent(beaconID)}` : ""}`,
-    ),
-  c2CommandLogByHash: (cmd: string, beaconID?: string, limit = 200) =>
-    get<{ command_sha256: string; count: number; items: C2CommandLogEvent[] }>(
-      `/c2/command-log/by-hash?cmd=${encodeURIComponent(cmd)}&limit=${limit}${beaconID ? `&beacon_id=${encodeURIComponent(beaconID)}` : ""}`,
-    ),
   // 目标注册（资产树跨任务复用按目标绑定）。
   targets: () => get<{ items: TargetInfo[] }>("/targets"),
   createTarget: (body: { key: string; display_name?: string; kind?: string }) => post<TargetInfo>("/targets", body),
-  c2ImplantBuild: (params: { endpoint: string; master_key: string; pair_code: string; listener: number }) =>
-    get<{ ldflags: string; targets: { goos: string; goarch: string; cmd: string }[] }>(
-      `/c2/implant-build?endpoint=${encodeURIComponent(params.endpoint)}&master_key=${encodeURIComponent(params.master_key)}&pair_code=${encodeURIComponent(params.pair_code)}&listener=${params.listener}`,
-    ),
   // 全局 llm_usage 聚合（仪表盘精确计量 token 视图）：按 profile 总量 + 按天分桶。
   usageStats: (days = 365) => get<UsageStats>(`/tokens/usage?days=${days}`),
   // noa 上下文压缩：按 session 展开的次数 / 回收 token / 归档体积。
@@ -1228,12 +1170,6 @@ export const api = {
 
   // ---- traffic / audit / report / chat ----
   audit: (task?: string) => get<Audit>(`/audit${tq(task)}`),
-  // 审计关联链三件套（只读）：哈希链事件、链完整性校验、孤儿请求对账。
-  auditChain: (task: string, limit = 200) =>
-    get<AuditChainResult>(`/audit/chain?task=${encodeURIComponent(task)}&limit=${limit}`),
-  auditVerify: (task: string) => get<AuditVerifyResult>(`/audit/verify?task=${encodeURIComponent(task)}`),
-  auditOrphans: (task: string, window = 300) =>
-    get<AuditOrphanReport>(`/audit/orphans?task=${encodeURIComponent(task)}&window=${window}`),
   traffic: (
     page = 0,
     size = 100,
@@ -1353,20 +1289,6 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
   },
-  // P0-2 全局 Kill Switch：熔断是持久状态，查看/触发/解除各走独立入口。
-  // 全局护栏状态：横幅在登录页也会挂载，未登录时该接口返回 401。
-  // 必须关掉 401 自动跳转，否则「401 → 跳 /login → 横幅重挂 → 再 401」会无限刷新登录页。
-  globalGuard: () => http<GlobalGuardStatus>(`/global-guard`, undefined, { redirectOn401: false }),
-  tripGlobalGuard: (reason?: string) => post<GlobalGuardStatus>(`/global-guard/trip`, { reason: reason ?? "" }),
-  resetGlobalGuard: () => post<GlobalGuardStatus>(`/global-guard/reset`, {}),
-  // Run a real "test" search with the given (or saved) config to verify it works.
-  testWebSearch: (patch: {
-    web_search_backend?: string;
-    web_search_proxy?: string;
-    brave_search_api_key?: string;
-    tavily_search_api_key?: string;
-  }) => post<{ ok: boolean; error?: string; count?: number; backend?: string }>(`/settings/web-search/test`, patch),
-
   // ---- 模型定价表（按金额早停用）：一行一个模型，按 pattern 小写子串匹配 ----
   modelPrices: () => get<{ prices: ModelPrice[]; budget_usd: number }>(`/settings/model-prices`),
   saveModelPrice: (p: Omit<ModelPrice, "id"> & { id?: number }) => put<{ id: number }>(`/settings/model-prices`, p),
@@ -1614,7 +1536,6 @@ export const api = {
       llm_profile_id?: number | null; // number=绑定；null=解绑(跟随任务/全局)；缺省=不动
       max_turns?: number;
       run_seconds?: number;
-      web_search?: boolean;
       interactive_shell?: boolean;
       trigger_run_mode?: "serial" | "parallel";
       trigger_merge_mode?: "by_task" | "all" | "none";
@@ -1728,6 +1649,7 @@ export const api = {
   deleteInterceptRule: (id: number) => del<{ deleted: number }>(`/intercept/rules/${id}`),
   toggleInterceptRule: (id: number, enabled: boolean) =>
     post<{ ok: boolean; enabled: boolean }>(`/intercept/rules/${id}/toggle`, { enabled }),
+  resetInterceptRuleHits: () => post<{ ok: boolean; reset: number }>("/intercept/rules/hits/reset"),
   // 规则变更审计链（只读）：谁在何时创建/修改/删除/切换了哪条规则 + 链完整性。
   interceptRuleChanges: (limit = 200) =>
     get<{ items: RuleChange[]; chain_ok: boolean; broken_at: number; total: number }>(
@@ -1806,7 +1728,16 @@ export const api = {
   interceptGetJudgeConfig: () => get<JudgeConfig>("/intercept/judge"),
   interceptSetJudgeConfig: (cfg: JudgeConfig) => put<{ ok: boolean }>("/intercept/judge", cfg),
   interceptJudgeUsage: (days = 30) => get<JudgeUsage>(`/intercept/judge/usage?days=${days}`),
+  interceptJudgeInsights: (days = 7) =>
+    get<{ insights: JudgeInsights; latency: JudgeLatencyStats }>(`/intercept/judge/insights?days=${days}`),
   interceptResetJudgeUsage: () => del<{ ok: boolean; deleted: number }>("/intercept/judge/usage"),
+  // 审批规则成长性：候选形态列表 + 摘要；对单个候选做 approve / reject / reset。
+  interceptGrowth: (days = 7) =>
+    get<{ candidates: GrowthCandidate[]; summary: GrowthSummary }>(`/intercept/growth?days=${days}`),
+  interceptGrowthAction: (shape: string, action: "approve" | "reject" | "reset") =>
+    post<{ ok: boolean; status?: string; rule_id?: number }>(`/intercept/growth/${encodeURIComponent(shape)}/action`, {
+      action,
+    }),
 
   // ---- commands (tool execution history, any tool) ----
   commands: (params?: { task?: string; q?: string; page?: number; size?: number }) => {
@@ -1886,10 +1817,6 @@ export const api = {
   governanceVerify: () => get<GovernanceVerify>("/governance/verify"),
   governanceCausality: (id: number) =>
     get<{ anchor: GovernanceEvent; downstream: GovernanceEvent[] }>(`/governance/causality/${id}`),
-  governanceRuleVersions: (scope = "command") =>
-    get<{ items: RuleVersion[] }>(`/governance/rules/versions?scope=${encodeURIComponent(scope)}`),
-  governanceCaptureBaseline: (scope: string) =>
-    post<{ baseline: GovernanceEvent }>(`/governance/rules/baseline?scope=${encodeURIComponent(scope)}`, {}),
   governanceLiveness: (taskID: string) => get<TaskLiveness>(`/governance/liveness/${taskID}`),
   // 自治档位：作用于拦截裁决（manual/smart/autonomous），入口放在拦截规则页。
   governanceAutonomy: () => get<{ autonomy: "manual" | "smart" | "autonomous"; raw: string }>("/governance/autonomy"),

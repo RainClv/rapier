@@ -97,7 +97,7 @@ func newFetchClient(cfg WebFetchConfig) *http.Client {
 		// -proxy 的默认值与 worker 的 proxyEnv 都是裸 "host:port"，而
 		// url.Parse("127.0.0.1:8099") 会报 "first path segment in URL cannot
 		// contain colon"。此前这里静默吞掉错误，Transport.Proxy 保持 nil，
-		// WebFetch / web_search 于是全部直连：既不进流量库，也拿不到
+		// WebFetch 于是直连：既不进流量库，也拿不到
 		// recorder 为 IP 目标签发的证书（http_request 侧已按同一规则修过，
 		// 两处必须同口径）。
 		p := cfg.Proxy

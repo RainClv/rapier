@@ -13,7 +13,7 @@ DENIED_NAMES = {"eval", "exec", "compile", "open", "input", "__import__",
                 "ctypes", "importlib", "while", "lambda",
                 "__builtins__", "__name__", "__doc__", "__loader__"}
 DENIED_TOOLS = {"bash", "read", "write", "edit", "multiedit", "glob", "grep",
-                "ls", "webfetch", "web_fetch", "web_search", "todowrite",
+                "ls", "webfetch", "web_fetch", "todowrite",
                 "askuserquestion", "monitor", "tasklist", "taskoutput",
                 "taskstop", "orchestrate_python", "executeextratool",
                 "searchextratools", "passive_recon"}

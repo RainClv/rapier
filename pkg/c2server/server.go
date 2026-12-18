@@ -13,6 +13,7 @@ package c2server
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -23,10 +24,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/internal/c2"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // Server 是 C2 listener 的运行时。
@@ -34,6 +36,7 @@ type Server struct {
 	db      *db.DB
 	workDir string
 	// pairCode：checkin 阶段的一次性配对码（按 listener_id 索引）。为空表示不校验。
+	pairMu    sync.RWMutex
 	pairCodes map[int64]string
 }
 
@@ -45,12 +48,27 @@ func New(d *db.DB, workDir string) *Server {
 }
 
 // SetPairCode 设置 listener 的 checkin 配对码（implant 生成时注入）。
-func (s *Server) SetPairCode(listenerID int64, code string) { s.pairCodes[listenerID] = code }
+func (s *Server) SetPairCode(listenerID int64, code string) {
+	s.pairMu.Lock()
+	s.pairCodes[listenerID] = code
+	s.pairMu.Unlock()
+}
+
+// pairCode 读取 listener 的内存配对码。
+func (s *Server) pairCode(listenerID int64) string {
+	s.pairMu.RLock()
+	defer s.pairMu.RUnlock()
+	return s.pairCodes[listenerID]
+}
 
 // ForgetListener 删除 listener 后清掉内存中的快路径配对码。
 // 不清的话，即便 DB 里的 listener 已删，拿旧配对码仍可能走 checkin 的内存快路径——
 // 虽然最终会因 listener 不存在而失败，但留着一份失效密钥没有意义。
-func (s *Server) ForgetListener(listenerID int64) { delete(s.pairCodes, listenerID) }
+func (s *Server) ForgetListener(listenerID int64) {
+	s.pairMu.Lock()
+	delete(s.pairCodes, listenerID)
+	s.pairMu.Unlock()
+}
 
 // Handler 返回 /c2/ 路由的 handler。
 func (s *Server) Handler() http.Handler {
@@ -121,7 +139,7 @@ func (s *Server) authBeacon(r *http.Request, e c2.Envelope) (*db.C2Beacon, []byt
 	if b.State == "killed" {
 		return nil, nil, fmt.Errorf("beacon killed")
 	}
-	if b.TokenHash != hashToken(e.Token) {
+	if subtle.ConstantTimeCompare([]byte(b.TokenHash), []byte(hashToken(e.Token))) != 1 {
 		return nil, nil, fmt.Errorf("bad token")
 	}
 	if err := c2.ValidateSeq(b.LastSeq, e.Seq, c2.NowUnix(), e.Timestamp); err != nil {
@@ -154,19 +172,35 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 配对码校验：内存快路径优先；服务重启后内存丢失，回退到 DB 持久化值（bugfix）。
-	want := s.pairCodes[lid]
+	want := s.pairCode(lid)
 	if want == "" {
 		if dbCode, err := s.db.ListenerPairCode(lid); err == nil {
 			want = dbCode
 		}
 	}
-	if want != "" && e.Token != want {
+	if want != "" && subtle.ConstantTimeCompare([]byte(e.Token), []byte(want)) != 1 {
 		http.Error(w, "bad pair code", 403)
 		return
 	}
-	// 分配 beacon_id（已注册则复用）+ token。
-	beaconID := e.BeaconID
-	if beaconID == "" {
+	// 分配 beacon_id + token。beacon_id 由客户端在 checkin 里自带时只接受全新 id：
+	// CreateC2Beacon 是 ON CONFLICT DO UPDATE（覆盖 token_hash、已审批的 beacon 保持
+	// active），允许复用已有 id 等于任何持有配对码的人都能顶掉别的已审批 beacon、
+	// 接管其会话与任务。正常 implant 的 checkin 从不带 beacon_id（见 cmd/implant），
+	// 所以拒绝已存在 id 不影响正常重连。
+	beaconID := strings.TrimSpace(e.BeaconID)
+	if beaconID != "" {
+		if !validBeaconID(beaconID) {
+			http.Error(w, "invalid beacon_id", 400)
+			return
+		}
+		if existing, gerr := s.db.GetC2Beacon(beaconID); gerr != nil {
+			http.Error(w, "beacon lookup failed", 500)
+			return
+		} else if existing != nil {
+			http.Error(w, "beacon_id already registered", 409)
+			return
+		}
+	} else {
 		beaconID = "B-" + randomHex(6)
 	}
 	token := randomHex(16)
@@ -216,6 +250,10 @@ func (s *Server) beat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listener, _ := s.db.GetC2Listener(b.ListenerID)
+	if listener == nil {
+		http.Error(w, "listener not found", 404)
+		return
+	}
 	profile := profileFromDB(listener.Profile)
 	if err := s.db.TouchC2Beacon(b.BeaconID, e.Seq, profile.NextSleep()); err != nil {
 		http.Error(w, err.Error(), 500)
@@ -273,8 +311,19 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad payload", 400)
 		return
 	}
+	// 归属校验：任务必须属于当前 beacon，且不能是未审批/已拒绝的会话。
+	// 否则一个已注册的 beacon 可以伪造 task_id 把结果写到别的任务名下、覆盖其状态。
+	if b.State == "pending" || b.State == "rejected" || b.State == "killed" {
+		http.Error(w, "beacon not active", 403)
+		return
+	}
+	owner, err := s.db.C2TaskBeaconID(rp.TaskID)
+	if err != nil || owner == "" || owner != b.BeaconID {
+		http.Error(w, "task does not belong to beacon", 403)
+		return
+	}
 	sum := sha256.Sum256([]byte(rp.Output))
-	verified := hex.EncodeToString(sum[:]) == strings.ToLower(rp.OutputSha256)
+	verified := subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(strings.ToLower(rp.OutputSha256))) == 1
 	bodyFile := s.writeOutput(b.BeaconID, rp.TaskID, rp.Output)
 	res, err := s.db.SaveC2Result(rp.TaskID, b.BeaconID, rp.ExitCode, rp.OutputSha256, len(rp.Output), bodyFile, rp.DurationMs, verified)
 	if err != nil {
@@ -282,8 +331,11 @@ func (s *Server) result(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 推进 seq：result 也是一次有效消息，不更新则同 seq 的 result 可被重放。
-	listener, _ := s.db.GetC2Listener(b.ListenerID)
-	_ = s.db.TouchC2Beacon(b.BeaconID, e.Seq, profileFromDB(listener.Profile).NextSleep())
+	nextSleep := 5000
+	if listener, _ := s.db.GetC2Listener(b.ListenerID); listener != nil {
+		nextSleep = profileFromDB(listener.Profile).NextSleep()
+	}
+	_ = s.db.TouchC2Beacon(b.BeaconID, e.Seq, nextSleep)
 	s.syncPostexCheckin(b) // 回传也算一次 check-in（bugfix）
 	// 自动收证：把结果包成 postex command_output 工件，挂接 result。
 	if b.PostexSessionID.Valid {
@@ -331,13 +383,49 @@ func readAndAuth(s *Server, r *http.Request) (c2.Envelope, []byte, error) {
 	return c2.Envelope{}, nil, fmt.Errorf("cannot decrypt envelope")
 }
 
+// validBeaconID 约束客户端自带的 beacon_id：只允许文件名/路径安全字符，限长。
+func validBeaconID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_', c == '.':
+		default:
+			return false
+		}
+	}
+	return id != "." && id != ".." && !strings.Contains(id, "..")
+}
+
+// safeFileID 把 beaconID 收敛为文件名安全字符；beacon_id 来自网络信封，
+// 未做约束时 "../" 可让落盘路径逃出 outputs 目录。
+func safeFileID(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if out == "" || len(out) > 64 {
+		sum := sha256.Sum256([]byte(s))
+		return hex.EncodeToString(sum[:12])
+	}
+	return out
+}
+
 func (s *Server) writeOutput(beaconID string, taskID int64, output string) string {
 	dir := filepath.Join(s.workDir, "c2", "outputs")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(output))
-	name := fmt.Sprintf("%s-%d-%s.txt", beaconID, taskID, hex.EncodeToString(sum[:])[:12])
+	name := fmt.Sprintf("%s-%d-%s.txt", safeFileID(beaconID), taskID, hex.EncodeToString(sum[:])[:12])
 	path := filepath.Join(dir, name)
 	_ = os.WriteFile(path, []byte(output), 0600)
 	return path

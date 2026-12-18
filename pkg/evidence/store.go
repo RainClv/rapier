@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RainClv/rapier/internal/corrctx"
 	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/internal/auditctx"
 	"github.com/RainClv/rapier/pkg/traffic"
 )
 
@@ -208,7 +208,7 @@ func (s *Store) proofRefsFromEvidence(ctx context.Context, evidence string) []db
 	if s == nil || s.Traffic == nil {
 		return nil
 	}
-	corr := auditctx.CorrelationFrom(ctx)
+	corr := corrctx.CorrelationFrom(ctx)
 	matches := evidenceTrafficIDRe.FindAllStringSubmatch(evidence, -1)
 	if len(matches) == 0 {
 		return nil
@@ -227,7 +227,7 @@ func (s *Store) proofRefsFromEvidence(ctx context.Context, evidence string) []db
 		// 关联号一致才升 proof；不一致（Bash/curl 常见）只作 supporting 锚点，
 		// 不能把 unverified 升成 verified——与 server 侧自动关联同一口径。
 		role, note := "supporting", "evidence 中引用的流量（代码层校验：id 真实存在，关联号未对上，仅作旁证）"
-		if corr != "" && headHasCorrelation(e.ReqHead, corr) {
+		if corr != "" && corrctx.HeadHasCorrelation(e.ReqHead, corr) {
 			role, note = "proof", "evidence 中引用的流量，请求头关联号与当前意图一致（代码层校验）"
 		}
 		refs = append(refs, db.TrafficRef{
@@ -240,22 +240,7 @@ func (s *Store) proofRefsFromEvidence(ctx context.Context, evidence string) []db
 	return refs
 }
 
-// headHasCorrelation 从严判断原始请求头块里 X-Rapier-Correlation 是否等于 want。
-func headHasCorrelation(head, want string) bool {
-	for _, line := range strings.Split(head, "\n") {
-		i := strings.IndexByte(line, ':')
-		if i <= 0 {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(line[:i]), "X-Rapier-Correlation") &&
-			strings.TrimSpace(line[i+1:]) == want {
-			return true
-		}
-	}
-	return false
-}
-
-// autoTrafficRefs 在 finding 未显式携带 traffic_refs 时，按当前意图的审计关联号
+// autoTrafficRefs 在 finding 未显式携带 traffic_refs 时，按当前意图的流量关联号
 // 确定性地取回该意图经平台 HTTP 工具发出的真实流量，构成该漏洞的完整攻击链。
 //
 // 角色口径（2026-12-09 用户口径调整）：这些流量标 verification 而不是 supporting。
@@ -266,7 +251,7 @@ func headHasCorrelation(head, want string) bool {
 //
 // 零 token、不调模型、不依赖任何开关：漏场落库时由 Record 直接调用。
 func (s *Store) autoTrafficRefs(ctx context.Context) []db.TrafficRef {
-	corr := auditctx.CorrelationFrom(ctx)
+	corr := corrctx.CorrelationFrom(ctx)
 	if corr == "" || s.Traffic == nil {
 		return nil
 	}

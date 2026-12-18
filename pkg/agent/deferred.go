@@ -21,7 +21,6 @@ import (
 // the exact waste the boundary exists to prevent. SDK semantics: b >= len(System)
 // marks the entire system as one cacheable block; b <= 0 disables caching.
 func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary int) {
-	sysText += def.FindingGuidance
 	sysText += def.CapabilityNote
 	block := actool.RenderDeferredToolsBlock(def.GlobalNames)
 	if block == "" {

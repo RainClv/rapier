@@ -62,42 +62,6 @@ FROM task_authorizations WHERE task_id=$1 ORDER BY id DESC LIMIT 1`, taskID,
 	return &a, nil
 }
 
-// --- 审计 HMAC -----------------------------------------------------------
-
-// SetAuditSignature 给一条审计事件写签名（追加时用，配合 governance.SignEvent）。
-func (d *DB) SetAuditSignature(eventID int64, sig string) error {
-	_, err := d.Exec(`UPDATE audit_events SET signature=$2 WHERE id=$1`, eventID, sig)
-	return err
-}
-
-// ListAuditChainAfter 游标分批：返回 id > after 的最多 limit 条，按 id 升序。
-// 取代原硬截 5000 的做法，配合游标可分批读完任意长度链。
-func (d *DB) ListAuditChainAfter(taskID string, after int64, limit int) ([]AuditEvent, error) {
-	if limit <= 0 || limit > 5000 {
-		limit = 500
-	}
-	rows, err := d.Query(`
-SELECT id, ts, COALESCE(task_id,''), COALESCE(intent_id,0), correlation_id, kind,
-       COALESCE(model_call_id,''), COALESCE(tool_call_id,''), COALESCE(approval_id,0),
-       COALESCE(result_hash,''), prev_hash, event_hash, COALESCE(detail::text,''), COALESCE(signature,'')
-FROM audit_events WHERE task_id=$1 AND id>$2 ORDER BY id LIMIT $3`, taskID, after, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []AuditEvent
-	for rows.Next() {
-		var e AuditEvent
-		if err := rows.Scan(&e.ID, &e.Ts, &e.TaskID, &e.IntentID, &e.CorrelationID, &e.Kind,
-			&e.ModelCallID, &e.ToolCallID, &e.ApprovalID, &e.ResultHash,
-			&e.PrevHash, &e.EventHash, &e.Detail, &e.Signature); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
 // --- MCP hash pin --------------------------------------------------------
 
 // PinMCPTool 固化一个 MCP 工具定义的 hash（首次发现时调用）。

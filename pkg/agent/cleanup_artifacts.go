@@ -215,12 +215,12 @@ func (t *ToolSet) cleanupArtifacts() actool.CoreTool {
 				return actool.Errorf("清理失败：" + err.Error()), nil
 			}
 			return jsonResult(map[string]any{
-				"mode":     cleanupModeExecute,
-				"scope":    scope,
-				"root":     root,
-				"deleted":  deleted,
-				"count":    len(deleted),
-				"hint":     "仅删除了本任务产物目录内的内容；根目录保留。",
+				"mode":    cleanupModeExecute,
+				"scope":   scope,
+				"root":    root,
+				"deleted": deleted,
+				"count":   len(deleted),
+				"hint":    "仅删除了本任务产物目录内的内容；根目录保留。",
 			})
 		},
 	)

@@ -152,8 +152,13 @@ type Manager struct {
 	tasks   map[string]*Task
 	order   []string
 	pending []Notification
-	dir     string
-	seq     int
+	// drainJournal records the notification batches drained during the current
+	// Prompt turn so an early consumer exit can put them back. Scoped by
+	// BeginDrainScope/RollbackDrains, so a rollback only restores what the
+	// rolled-back turn actually consumed.
+	drainJournal []Notification
+	dir          string
+	seq          int
 
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
@@ -167,6 +172,16 @@ type Manager struct {
 }
 
 func baseTaskDir() string { return filepath.Join(os.TempDir(), "norma") }
+
+// Dir returns the per-session task output directory. It exists so a Session can
+// verify, after a cross-id Resume, that its task manager was rebuilt against
+// the new session identity.
+func (m *Manager) Dir() string {
+	if m == nil {
+		return ""
+	}
+	return m.dir
+}
 
 // NewManager creates the per-session task directory and garbage-collects stale
 // directories left by previous sessions.
@@ -512,7 +527,39 @@ func (m *Manager) DrainNotifications() []Notification {
 	}
 	out := m.pending
 	m.pending = nil
+	m.drainJournal = append(m.drainJournal, out...)
 	return out
+}
+
+// BeginDrainScope starts a new notification-drain journal. Called by Prompt at
+// the start of each turn so a rollback only restores what this turn drained.
+func (m *Manager) BeginDrainScope() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.drainJournal = nil
+	m.mu.Unlock()
+}
+
+// RollbackDrains returns every notification drained since BeginDrainScope to
+// the front of the pending queue, preserving order. New notifications that
+// landed while the turn ran stay behind the restored ones.
+func (m *Manager) RollbackDrains() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.drainJournal) == 0 {
+		return
+	}
+	// Restore the drained batch ahead of notifications that arrived mid-turn.
+	// Take ownership of the journal slice and leave pending's old backing
+	// array unreferenced, so the append cannot mutate the journal after it is
+	// cleared below.
+	m.pending = append(m.drainJournal, m.pending...)
+	m.drainJournal = nil
 }
 
 // Cleanup kills all tasks, cancels the root context, and removes the session's

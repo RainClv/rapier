@@ -20,15 +20,15 @@ var (
 
 // AuditReport 是一条审计报告。
 type AuditReport struct {
-	ID          int64     `json:"id"`
-	AuditTaskID int64     `json:"audit_task_id"`
-	Title       string    `json:"title"`
-	Content     string    `json:"content"`
-	Source      string    `json:"source"`
-	Status      string    `json:"status"`
-	CandidateIDs []int64  `json:"candidate_ids"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID           int64     `json:"id"`
+	AuditTaskID  int64     `json:"audit_task_id"`
+	Title        string    `json:"title"`
+	Content      string    `json:"content"`
+	Source       string    `json:"source"`
+	Status       string    `json:"status"`
+	CandidateIDs []int64   `json:"candidate_ids"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 const auditReportCols = `id, audit_task_id, title, content, source, status, candidate_ids, created_at, updated_at`
@@ -268,11 +268,11 @@ func (d *DB) GenerateAuditReportFromTask(taskID int64, title string, statuses []
 
 // AuditReportStats 报告数量按状态/source 的汇总（报告页头部用）。
 type AuditReportStats struct {
-	Total    int `json:"total"`
-	Draft    int `json:"draft"`
-	Final    int `json:"final"`
+	Total     int `json:"total"`
+	Draft     int `json:"draft"`
+	Final     int `json:"final"`
 	Generated int `json:"generated"`
-	Manual   int `json:"manual"`
+	Manual    int `json:"manual"`
 }
 
 // ListAuditReportsWithTask 跨任务列全部报告，附带任务名（报告管理页用）。

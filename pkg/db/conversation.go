@@ -208,6 +208,9 @@ func (d *DB) ConvActivityList(convID, sinceID int64, limit int) ([]Activity, int
 	if limit <= 0 {
 		limit = 500
 	}
+	if limit > 2000 {
+		limit = 2000
+	}
 	const cols = `id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens`
 	rows, err := d.Query(`SELECT `+cols+`
 FROM conversation_activities WHERE conversation_id=$1 AND id>$2 ORDER BY id LIMIT $3`, convID, sinceID, limit)
@@ -239,6 +242,9 @@ FROM conversation_activities WHERE conversation_id=$1 AND id>$2 ORDER BY id LIMI
 func (d *DB) ConvActivityPage(convID, before int64, limit int) ([]Activity, bool, error) {
 	if limit <= 0 {
 		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
 	}
 	const cols = `id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens`
 	// fetch one extra row to detect whether older history remains before this window.

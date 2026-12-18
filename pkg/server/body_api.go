@@ -42,16 +42,16 @@ func (s *Server) c2ResultBody(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"id":             res.ID,
-		"c2_task_id":     res.C2TaskID,
-		"beacon_id":      res.BeaconID,
-		"exit_code":      res.ExitCode,
-		"output_sha256":  res.OutputSHA256,
-		"output_size":    res.OutputSize,
-		"hash_verified":  res.HashVerified,
-		"body":           body,
-		"truncated":      truncated,
-		"body_file":      res.BodyFile,
+		"id":            res.ID,
+		"c2_task_id":    res.C2TaskID,
+		"beacon_id":     res.BeaconID,
+		"exit_code":     res.ExitCode,
+		"output_sha256": res.OutputSHA256,
+		"output_size":   res.OutputSize,
+		"hash_verified": res.HashVerified,
+		"body":          body,
+		"truncated":     truncated,
+		"body_file":     res.BodyFile,
 	})
 }
 
@@ -61,10 +61,6 @@ func (s *Server) postexArtifactBody(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
-		return
-	}
-	if !s.postexEnabled() {
-		writeErr(w, 403, "后渗透能力未启用")
 		return
 	}
 	artID, err := strconv.ParseInt(r.PathValue("artifactID"), 10, 64)
@@ -87,13 +83,13 @@ func (s *Server) postexArtifactBody(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"id":            art.ID,
-		"kind":          art.Kind,
+		"id":             art.ID,
+		"kind":           art.Kind,
 		"command_sha256": art.CommandSHA256,
-		"output_sha256": art.OutputSHA256,
-		"body":          body,
-		"truncated":     truncated,
-		"body_file":     art.BodyFile,
+		"output_sha256":  art.OutputSHA256,
+		"body":           body,
+		"truncated":      truncated,
+		"body_file":      art.BodyFile,
 	})
 }
 

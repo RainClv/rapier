@@ -6,14 +6,14 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/pkg/guard"
-	"github.com/RainClv/rapier/pkg/intercept"
 	"github.com/RainClv/rapier/internal/norma/agentcore"
 	"github.com/RainClv/rapier/internal/norma/llm"
 	"github.com/RainClv/rapier/internal/norma/permission"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/internal/norma/transcript"
+	"github.com/RainClv/rapier/pkg/db"
+	"github.com/RainClv/rapier/pkg/guard"
+	"github.com/RainClv/rapier/pkg/intercept"
 )
 
 // ChatAgent is the generic, task-independent conversational runner behind the chat
@@ -31,7 +31,6 @@ type ChatAgent struct {
 	window         int
 	proxyAddr      string
 	proxyCACert    string
-	webSearch      WebSearchOpts
 	guard          *guard.Guard // optional; nil disables intercept hooks for chat
 	nonStreamingFn func() bool  // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn   func() bool  // resolver: use experimental noa compaction? (nil = off)
@@ -96,9 +95,6 @@ func (c *ChatAgent) baseTools(agentKey, sessionWorkDir string) []actool.CoreTool
 	return base
 }
 
-// SetWebSearch selects the web_search backend for the chat agent (off by default).
-func (c *ChatAgent) SetWebSearch(o WebSearchOpts) { c.webSearch = o }
-
 // SetGuard attaches a guard (with user-configured intercept rules) to this chat
 // agent. Must be called before Chat; safe to call multiple times.
 func (c *ChatAgent) SetGuard(g *guard.Guard) { c.guard = g }
@@ -126,18 +122,10 @@ type chatVars struct{ DataDir, Now string }
 // resuming prior history keyed by sessionID. maxTurns is the per-turn agent step
 // budget (0 = unlimited). maxDuration is the wall-clock run budget per turn
 // (0 = unlimited); the timer resets each time Chat is called, so a new user
-// message always starts a fresh countdown. webSearch gates network search for
-// THIS agent (the global backend/key still come from the chat agent's config,
-// but each agent decides on/off). emit receives each execution step (thinking /
-// tool_use / tool_result / text / result), tagged with the agent key as the
-// worker lane.
-func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity)) (string, error) {
-	// gate the global web-search opts by this agent's own flag.
-	ws := c.webSearch
-	if !webSearch {
-		ws.Enabled = false
-	}
-
+// message always starts a fresh countdown. emit receives each execution step
+// (thinking / tool_use / tool_result / text / result), tagged with the agent
+// key as the worker lane.
+func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, emit func(db.Activity)) (string, error) {
 	// Per-session working directory: <workDir>/sessions/<sessionID>/
 	// Isolates file writes across conversations, mirroring how workers use i<intentID>/.
 	sessionWorkDir := filepath.Join(c.workDir, "sessions", sessionID)
@@ -164,22 +152,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		WebFetchCACert:           c.proxyCACert,
 		WebFetchGuardValidateURL: webFetchValidate,
 		WebFetchGuardDialControl: webFetchDial,
-		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
-		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
-		EnableWebSearch:       ws.Enabled,
-		WebSearchBackend:      ws.Backend,
-		BraveSearchAPIKey:     ws.BraveKey,
-		TavilySearchAPIKey:    ws.TavilyKey,
-		DeepSeekSearchBaseURL: ws.DeepSeekBaseURL,
-		DeepSeekSearchAPIKey:  ws.DeepSeekAPIKey,
-		DeepSeekSearchModel:   ws.DeepSeekModel,
-		WebSearchProxy:        ws.Proxy,
-		BashEnv:               proxyEnv(c.proxyAddr, c.proxyCACert), // Bash 子命令默认走代理+信任 CA
-		WorkingDir:            sessionWorkDir,
-		MaxTurns:              maxTurns,
-		MaxDuration:           maxDuration,
-		Compaction:            compactionConfig(c.window),
-		Todos:                 actool.NewTodoStore(),
+		BashEnv:                  proxyEnv(c.proxyAddr, c.proxyCACert), // Bash 子命令默认走代理+信任 CA
+		WorkingDir:               sessionWorkDir,
+		MaxTurns:                 maxTurns,
+		MaxDuration:              maxDuration,
+		Compaction:               compactionConfig(c.window),
+		Todos:                    actool.NewTodoStore(),
 		// large tool output spills to cmd-output/ under the session dir.
 		// 截断上限用 SDK 默认(tool.Capture 的 30000 字符)。
 		ToolOutputDir: filepath.Join(sessionWorkDir, "cmd-output"),

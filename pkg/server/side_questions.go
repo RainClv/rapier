@@ -15,10 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/agent"
-	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/internal/norma/llm"
 	"github.com/RainClv/rapier/internal/norma/transcript"
+	"github.com/RainClv/rapier/pkg/agent"
+	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/pkg/llmrec"
 	"github.com/RainClv/rapier/pkg/sidequestion"
 )

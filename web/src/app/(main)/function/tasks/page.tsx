@@ -50,7 +50,6 @@ import {
   MoveTasksCategoryDialog,
   SortableTaskHead,
   TaskArchivesPanel,
-  TaskColumnWidthMenu,
   TaskRow,
 } from "./tasks-page-parts";
 import {
@@ -418,21 +417,6 @@ export default function TasksPage() {
     [load],
   );
 
-  const renameTask = React.useCallback(
-    async (task: Task, name: string) => {
-      try {
-        await api.renameTask(task.id, name);
-        toast.success(`任务 #${task.id} 已重命名`);
-        lastRef.current = "";
-        load();
-      } catch (error) {
-        toast.error(`重命名失败：${(error as Error).message}`);
-        throw error;
-      }
-    },
-    [load],
-  );
-
   const toggleTaskPinned = React.useCallback(
     async (task: Task) => {
       const pinned = taskIsPinned(task);
@@ -723,7 +707,7 @@ export default function TasksPage() {
                       <Columns3Icon /> 列设置
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuContent align="start" className="w-44">
                     <DropdownMenuLabel>显示列</DropdownMenuLabel>
                     <DropdownMenuSeparator />
                     {TASK_COLUMNS.map((column) => (
@@ -740,7 +724,6 @@ export default function TasksPage() {
                     <div className="text-muted-foreground px-2 py-1 text-[12px]">拖动表头边缘调整宽度</div>
                   </DropdownMenuContent>
                 </DropdownMenu>
-                <TaskColumnWidthMenu cols={cols} visible={visibleColumns} />
               </div>
 
               {selectedIds.size > 0 && (
@@ -841,7 +824,7 @@ export default function TasksPage() {
               ) : (
                 <Table
                   className={cn(
-                    "**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4",
+                    "table-fixed **:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4",
                     cols.tableClassName,
                   )}
                 >
@@ -849,7 +832,7 @@ export default function TasksPage() {
                     <col style={{ width: 40 }} />
                     {visibleColumns.id && <col style={{ width: cols.widths.id }} />}
                     {visibleColumns.task && <col style={{ width: cols.widths.task }} />}
-                    {visibleColumns.goal && <col style={{ width: cols.widths.goal }} />}
+                    {visibleColumns.goal && <col />}
                     {visibleColumns.status && <col style={{ width: cols.widths.status }} />}
                     {visibleColumns.progress && <col style={{ width: cols.widths.progress }} />}
                     {visibleColumns.findings && <col style={{ width: cols.widths.findings }} />}
@@ -871,24 +854,26 @@ export default function TasksPage() {
                           label="ID"
                           activeField={sortField}
                           direction={sortDirection}
-                          className="relative"
+                          className="relative text-center"
+                          align="center"
                           resize={resizer("id", "ID")}
                           onSort={sortTasksBy}
                         />
                       )}
                       <SortableTaskHead
-                        field="id"
-                        label="任务"
+                        field="name"
+                        label="任务名称"
                         activeField={sortField}
                         direction={sortDirection}
-                        className="relative"
+                        className="relative text-center"
+                        align="center"
                         resize={visibleColumns.id ? resizer("task", "任务") : undefined}
                         columnKey={visibleColumns.id ? "task" : undefined}
                         onSort={sortTasksBy}
                       />
                       {visibleColumns.goal && (
-                        <TableHead className="relative" data-column-key="goal">
-                          目标
+                        <TableHead className="relative text-center" data-column-key="goal">
+                          任务目标
                           {resizer("goal", "目标")}
                         </TableHead>
                       )}
@@ -898,7 +883,8 @@ export default function TasksPage() {
                           label="状态"
                           activeField={sortField}
                           direction={sortDirection}
-                          className="relative"
+                          className="relative text-center"
+                          align="center"
                           resize={resizer("status", "状态")}
                           onSort={sortTasksBy}
                         />
@@ -925,18 +911,17 @@ export default function TasksPage() {
                           label="更新时间"
                           activeField={sortField}
                           direction={sortDirection}
-                          align="right"
-                          className="relative text-right"
+                          className="relative text-center"
+                          align="center"
                           resize={resizer("updated", "更新时间")}
                           onSort={sortTasksBy}
                         />
                       )}
                       <TableHead
-                        className="bg-card relative sticky right-0 z-10 text-right shadow-[-1px_0_0_0_hsl(var(--border))]"
+                        className="bg-card sticky right-0 z-10 text-center shadow-[-1px_0_0_0_hsl(var(--border))]"
                         data-column-key="actions"
                       >
                         操作
-                        {resizer("actions", "操作")}
                       </TableHead>
                     </TableRow>
                   </TableHeader>
@@ -951,7 +936,6 @@ export default function TasksPage() {
                         visible={visibleColumns}
                         onDelete={deleteTask}
                         onControl={controlTask}
-                        onRename={renameTask}
                         onTogglePinned={toggleTaskPinned}
                         onArchive={queueTaskArchive}
                         selected={selectedIds.has(task.id)}

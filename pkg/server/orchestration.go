@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/agent"
-	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/pkg/intercept"
 	"github.com/RainClv/rapier/internal/norma/permission"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/internal/toolconv"
+	"github.com/RainClv/rapier/pkg/agent"
+	"github.com/RainClv/rapier/pkg/db"
+	"github.com/RainClv/rapier/pkg/intercept"
 	"github.com/RainClv/rapier/pkg/report"
 )
 
@@ -77,7 +77,6 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolGetTaskNodeDetail(),
 		s.toolUpdateFindingReport(),
 		s.toolGetFindingTraffic(),
-		s.toolBindFindingTraffic(),
 		s.toolSubagent(), // P19-5：进程内隔离子代理，与 spawn_task 正交
 	}
 	// 单入口目标编排工具（goal_* / 转发工具），跟编排工具同属 auto。
@@ -608,11 +607,7 @@ func (s *Server) seedOrchestrationTools() {
 	autoAgents, _ := json.Marshal([]string{"auto"})
 	for _, t := range s.orchestrationTools() {
 		schema, _ := json.Marshal(t.InputSchema())
-		bindings := autoAgents
-		if t.Name() == "bind_finding_traffic" {
-			bindings = json.RawMessage(`["reporter"]`)
-		}
-		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
 	}
 	for _, t := range s.platformTools() {
 		schema, _ := json.Marshal(t.InputSchema())
@@ -643,6 +638,7 @@ func (s *Server) seedOrchestrationTools() {
 		{"seed reporter agent", s.seedReporterAgent},
 		{"remove reporter auto trigger", s.removeReporterAutoTrigger},
 		{"reseed reporter prompt", s.reseedReporterPrompt},
+		{"cleanup agent auto bind", s.cleanupAgentAutoBind},
 		{"seed finding traffic tools", s.seedFindingTrafficTools},
 		{"seed finding workflow tools", s.seedFindingWorkflowTools},
 		{"add cell_id to add_intent schema", s.seedAddIntentCellIDSchema},
@@ -739,7 +735,7 @@ func (s *Server) restorePostexToolsResident() {
 //  1. planner 提示词与 node_detail 描述里曾点名 asset_neighbors，但全仓没有这个 handler；
 //     修代码字符串后存量库还是旧文案，这里把两者刷成代码默认，避免模型调用幻影工具。
 //  2. 实测 0 调用的上报类绑定：auto/mainagent 的 report_finding + get_finding_traffic，
-//     planner 的 get_finding_traffic，auto 的 update_finding_report/bind_finding_traffic
+//     planner 的 get_finding_traffic，auto 的 update_finding_report
 //     全部解绑。不受影响角色与用户后续手动绑定不动。
 //  3. 平台管理的 6 个 create/update 工具默认 deferred——它们与渗透主流程无关、
 //     实测 0 调用，收起 schema 后仍可经 SearchExtraTools 按需调用。
@@ -787,7 +783,6 @@ func (s *Server) pruneToolSurfaceP0() {
 		{"auto", "report_finding"},
 		{"auto", "get_finding_traffic"},
 		{"auto", "update_finding_report"},
-		{"auto", "bind_finding_traffic"},
 		{"mainagent", "report_finding"},
 		{"mainagent", "get_finding_traffic"},
 		{"planner", "get_finding_traffic"},
@@ -970,8 +965,8 @@ func (s *Server) reseedMainAgentPrompt() {
 // 找回。settings flag 守卫 → 只做一次。全新库无需处理(SeedPromptIfEmpty 已 seed 最新默认)。与
 // reseedGoalsPrompt 完全同构。
 func (s *Server) reseedPlannerPrompt() {
-	s.reseedBuiltinPrompt("planner", "planner_prompt_memory_v18", agent.BuiltinPromptSeeds()["planner"],
-		"精简重构+克制降级去重+深度优先+否定复核上界+方法学 phase 标注+漏洞证据等级+第三档 untestable+原语串链优先+原语摘要去重")
+	s.reseedBuiltinPrompt("planner", "planner_prompt_memory_v19", agent.BuiltinPromptSeeds()["planner"],
+		"提示词精简：字段说明去重、复核/verification 说明合并、措辞收敛（判定语义不变）")
 }
 
 // reseedWorkerPrompt 把 worker 提示词刷成【当前代码默认】——默认正文 record_fact 段删掉了「否定类结论
@@ -1103,6 +1098,36 @@ func (s *Server) removeReporterAutoTrigger() {
 func (s *Server) reseedReporterPrompt() {
 	s.reseedBuiltinPrompt("reporter", "reporter_prompt_v12_inline_evidence", agent.ReporterDefaultPrompt,
 		"一次取证 + 四段式 + 证据原文与截图内联复现流程 + 单份交付无辅助证据块")
+}
+
+// cleanupAgentAutoBind removes the residue of the deleted Agent auto-binding feature
+// from existing databases: the bind_finding_traffic system tool row, the persisted
+// agent_traffic_binding setting, and the reporter prompt's stale "rebind traffic"
+// instructions (refreshed to the current default with a new one-time flag).
+// Fresh DBs never had these, so all three steps are no-ops there.
+func (s *Server) cleanupAgentAutoBind() {
+	const flag = "agent_auto_bind_cleanup_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	ok := true
+	if _, err := s.m.pg.DeleteSystemTools([]string{"bind_finding_traffic"}); err != nil {
+		log.Printf("[cleanup] 删除 bind_finding_traffic 工具行失败: %v", err)
+		ok = false
+	}
+	if _, err := s.m.pg.Exec(`DELETE FROM settings WHERE key='agent_traffic_binding'`); err != nil {
+		log.Printf("[cleanup] 删除 agent_traffic_binding 设置失败: %v", err)
+		ok = false
+	}
+	// Re-seed the reporter prompt under a fresh flag; reseedBuiltinPrompt keeps any
+	// user-edited prompt if it already differs, so this only advances the default.
+	s.reseedBuiltinPrompt("reporter", "reporter_prompt_v13_no_autobind", agent.ReporterDefaultPrompt,
+		"移除自动绑定补绑话术 + 单一截断例外")
+	if !ok {
+		log.Printf("[cleanup] Agent 自动绑定残留清理未全部成功，下次启动重试")
+		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
 }
 
 // reseedCodeAuditPrompt 把 codeaudit 提示词刷成"扫描归平台、判断归模型"的分工模型。

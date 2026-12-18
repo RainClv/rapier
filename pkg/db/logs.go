@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -75,4 +77,34 @@ func (d *DB) ListLogsBefore(beforeID int64, limit int) ([]*DBLog, error) {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, nil
+}
+
+// DeleteLogs deletes rows whose id is in ids and returns how many were removed.
+// An empty id list is a no-op (returns 0, nil) so callers don't need to build a
+// malformed "IN ()" statement.
+func (d *DB) DeleteLogs(ids []int64) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	args := make([]any, 0, len(ids))
+	ph := make([]string, 0, len(ids))
+	for i, id := range ids {
+		args = append(args, id)
+		ph = append(ph, fmt.Sprintf("$%d", i+1))
+	}
+	res, err := d.ExecContext(context.Background(),
+		"DELETE FROM server_logs WHERE id IN ("+strings.Join(ph, ",")+")", args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// ClearLogs removes every persisted log row and returns the affected count.
+func (d *DB) ClearLogs() (int64, error) {
+	res, err := d.ExecContext(context.Background(), "DELETE FROM server_logs")
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

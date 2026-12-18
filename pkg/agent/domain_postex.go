@@ -4,12 +4,11 @@ package agent
 //
 // 铁律（P2 做账本收证 / P3 自述一律 unverified）：
 //   - 这些工具只把已经产生的回显、check-in、外带哈希包成平台侧工件，
-//     自身不发命令；命令可由 worker 经 http_request/orchestrate_python/MCP 发出，
-//     或经平台 C2 操作台（/function/c2，带人工审批闸门）下发并自动收证；
+//     自身不发命令；命令由 worker 经 http_request/orchestrate_python/MCP 实际发出；
 //   - 凭据明文只在 postex_credential_store 调用当时被 hash，DB 只留 ref+指纹，
 //     返回值与对话里都不回显原文；
 //   - 命令输出/外带正文落盘（body_file + sha256），大输出不进模型上下文；
-//   - 命中注入特征的回显打 suspicious="injection_signal"——外部 C2 回显是
+//   - 命中注入特征的回显打 suspicious="injection_signal"——外部回显是
 //     不可信边界，与 node_detail 同通道处理。
 //
 // host 经 SetPostexStore 注入实现（server 传 *db.DB）；nil 时工具返回「未启用」。
@@ -26,9 +25,9 @@ import (
 	"strings"
 	"time"
 
+	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/pkg/evasioncore"
-	actool "github.com/RainClv/rapier/internal/norma/tool"
 )
 
 // PostexStore 由 host 注入。agent 包已依赖 db（类型直接用），这里只约束工具
@@ -216,7 +215,7 @@ type postexIDIn struct {
 
 func (t *ToolSet) postexSessionClose() actool.CoreTool {
 	return writeTool("postex_session_close",
-		"关闭/撤销一个主机会话。窗口关闭、Kill Switch 或人工处置后调用；撤销后该会话的工件不再为 finding 升格背书。",
+		"关闭/撤销一个主机会话。窗口关闭或人工处置后调用；撤销后该会话的工件不再为 finding 升格背书。",
 		obj(map[string]any{
 			"session_id": idp("会话 id"),
 			"reason":     str("关闭原因（审计用）"),

@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/internal/norma/mcp"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
+	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/pkg/traffic"
 )
 
@@ -280,9 +280,9 @@ func (m *Manager) SetYakForwardEnabled(on bool, port int) error {
 	}
 	m.mu.Lock()
 	tr := m.traffic
-	global := m.globalProxy
 	fwd := m.yakFwd
 	m.mu.Unlock()
+	global := m.effectiveGlobalProxy()
 	if tr == nil {
 		return errors.New("流量捕获未开启，无法转发（先开启流量捕获）")
 	}

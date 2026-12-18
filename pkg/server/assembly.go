@@ -9,11 +9,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/RainClv/rapier/internal/norma/skill"
+	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/pkg/agent"
 	"github.com/RainClv/rapier/pkg/codeaudit"
 	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/internal/norma/skill"
-	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/pkg/traffic"
 )
 
@@ -255,7 +255,6 @@ func seedPrompts(pg *db.DB) {
 // flag and, if kept, wrapped so the model sees the DB-overridden description/schema
 // and缺省入参 get injected. MCP/skill/host tools have no row and pass through.
 func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
-	agent.FindingTrafficBindingEnabled = func() bool { return pg.GetBool(settingAgentTrafficBinding, false) }
 	// Seed the built-in domain tools (first-insert only; DO NOTHING preserves edits).
 	// No startup prune: rows we didn't seed are left alone so future user-defined
 	// custom tools (system=false, added via the UI) survive restarts.
@@ -350,8 +349,8 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 				}
 			}
 		}
-		// interactive shell: gated purely by the agent's interactive_shell flag (like
-		// web_search), NOT by tools-table binding. When on, inject the 5 shell_* tools
+		// interactive shell: gated purely by the agent's interactive_shell flag,
+		// NOT by tools-table binding. When on, inject the 5 shell_* tools
 		// and COUPLE the Bash description addendum so it points at shell_open — and never
 		// dangles when off.
 		if !actool.InteractiveShellDisabled() {

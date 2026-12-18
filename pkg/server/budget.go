@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/internal/norma/llm"
+	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/pkg/llmrec"
 )
 

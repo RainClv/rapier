@@ -2,16 +2,7 @@
 
 import * as React from "react";
 
-import {
-  AlertTriangleIcon,
-  BotIcon,
-  HistoryIcon,
-  ListFilterIcon,
-  PencilIcon,
-  PlusIcon,
-  ShieldAlertIcon,
-  Trash2Icon,
-} from "lucide-react";
+import { ListFilterIcon, PencilIcon, PlusIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -32,75 +23,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
-import type {
-  InterceptAction,
-  InterceptRule,
-  JudgeConfig,
-  JudgeDayUsage,
-  JudgeUsage,
-  LLMProfile,
-  RuleChange,
-  Tool,
-} from "@/lib/types";
+import type { InterceptAction, InterceptRule, Tool } from "@/lib/types";
 
 import { AutonomyPanel } from "./_components/autonomy-panel";
 import { GovernancePanel } from "./_components/governance-panel";
-import { RuleVersionsPanel } from "./_components/rule-versions-panel";
-
-// 规则版本：命令规则 / 资产规则各自的基线快照与历史版本。
-function RuleVersionsTab() {
-  const [scope, setScope] = React.useState("command");
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex gap-2">
-        {["command", "asset"].map((s) => (
-          <Button key={s} size="sm" variant={scope === s ? "default" : "outline"} onClick={() => setScope(s)}>
-            {s === "command" ? "命令规则" : "资产规则"}
-          </Button>
-        ))}
-      </div>
-      <RuleVersionsPanel scope={scope} />
-    </div>
-  );
-}
-
-// fmtTokens 把 token 数压成紧凑写法(1.2k / 3.4M),用于审批用量统计。
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-}
-
-// JudgeStat 是一块统计数字(标签 + 数值)。
-function JudgeStat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="bg-muted/20 rounded-lg border px-3 py-2">
-      <div className="text-muted-foreground text-[12px]">{label}</div>
-      <div className="mt-0.5 text-lg font-semibold tabular-nums">{value}</div>
-    </div>
-  );
-}
-
-// JudgeSparkbars 用纯 div 画近 N 天每日消耗(输入+输出)的迷你柱图,免图表库依赖。
-function JudgeSparkbars({ daily }: { daily: JudgeDayUsage[] }) {
-  const max = Math.max(1, ...daily.map((d) => d.input_tokens + d.output_tokens));
-  return (
-    <div className="flex h-16 items-end gap-0.5">
-      {daily.map((d) => {
-        const total = d.input_tokens + d.output_tokens;
-        const h = Math.max(2, Math.round((total / max) * 100));
-        return (
-          <div
-            key={d.date}
-            title={`${d.date} · ${d.calls} 次 · ${fmtTokens(total)} tokens`}
-            className="min-w-[2px] flex-1 rounded-sm bg-violet-500/60 hover:bg-violet-500"
-            style={{ height: `${h}%` }}
-          />
-        );
-      })}
-    </div>
-  );
-}
+import { JudgeCard } from "./_components/judge-card";
 
 // ---- tool scope ----
 
@@ -114,7 +41,6 @@ function sdkTool(key: string, description: string): Tool {
 const SDK_EXEC: Tool[] = [
   sdkTool("Bash", "在 shell 中执行命令"),
   sdkTool("WebFetch", "发起 HTTP/HTTPS 请求（含代理支持）"),
-  sdkTool("web_search", "网络搜索"),
   sdkTool("shell_open", "开启持久 PTY 交互会话"),
   sdkTool("shell_send", "向交互会话发送输入"),
   sdkTool("shell_read", "读取交互会话输出"),
@@ -160,6 +86,7 @@ type RuleForm = {
   timeout_enabled: boolean;
   timeout_seconds: number;
   timeout_action: "deny" | "allow";
+  match_tools: string[];
 };
 
 const defaultForm = (): RuleForm => ({
@@ -174,6 +101,7 @@ const defaultForm = (): RuleForm => ({
   timeout_enabled: true,
   timeout_seconds: 60,
   timeout_action: "deny",
+  match_tools: [],
 });
 
 // ---- small components ----
@@ -197,471 +125,16 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-// ---- LLM fallback judge card ----
-
-const FOLLOW_ACTIVE = "0"; // profile_id 0 = 跟随激活/默认配置
-
-const defaultJudge = (): JudgeConfig => ({
-  enabled: false,
-  profile_id: 0,
-  prompt: "",
-  timeout_seconds: 15,
-  fail_action: "allow",
-  ask_timeout_seconds: 300,
-  ask_timeout_action: "deny",
-});
-
-// 规则变更审计：append-only 哈希链，回答"谁在何时删改了哪条规则"。
-// 链完整性由后端重算 prev/event 哈希给出，断链时顶部告警。
-function RuleChangesCard() {
-  const [items, setItems] = React.useState<RuleChange[]>([]);
-  const [chainOk, setChainOk] = React.useState(true);
-  const [brokenAt, setBrokenAt] = React.useState(0);
-  const [loading, setLoading] = React.useState(false);
-
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    try {
-      const r = await api.interceptRuleChanges(200);
-      setItems(r.items);
-      setChainOk(r.chain_ok);
-      setBrokenAt(r.broken_at);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "加载规则变更审计失败");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  const actionBadge = (action: RuleChange["action"]) => {
-    const map = {
-      create: { label: "创建", cls: "border-emerald-500/50 text-emerald-600" },
-      update: { label: "修改", cls: "border-sky-500/50 text-sky-600" },
-      delete: { label: "删除", cls: "border-rose-500/50 text-rose-600" },
-      toggle: { label: "启停", cls: "border-amber-500/50 text-amber-600" },
-    } as const;
-    const m = map[action];
-    return (
-      <Badge variant="outline" className={`text-[12px] ${m.cls}`}>
-        {m.label}
-      </Badge>
-    );
-  };
-
-  return (
-    <Card>
-      <CardContent className="space-y-3 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <HistoryIcon className="text-muted-foreground h-4 w-4" />
-            <span className="text-sm font-medium">规则变更审计</span>
-            <span className="text-muted-foreground text-xs">共 {items.length} 条 · 仅记录，不可修改</span>
-          </div>
-          <div className="flex items-center gap-2">
-            {chainOk ? (
-              <Badge variant="outline" className="border-emerald-500/50 text-[12px] text-emerald-600">
-                链完整
-              </Badge>
-            ) : (
-              <Badge variant="destructive" className="text-[12px]">
-                链断裂于 #{brokenAt}
-              </Badge>
-            )}
-            <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => void load()} disabled={loading}>
-              刷新
-            </Button>
-          </div>
-        </div>
-        {!chainOk && (
-          <div className="flex items-center gap-2 rounded-md border border-rose-500/50 bg-rose-50/50 p-2 text-xs text-rose-700 dark:bg-rose-950/20 dark:text-rose-300">
-            <AlertTriangleIcon className="h-4 w-4 shrink-0" />
-            审计哈希链校验失败：第 {brokenAt} 条与前序不衔接或被篡改。规则变更记录可能被删除或修改，请核查。
-          </div>
-        )}
-        <div className="max-h-[520px] overflow-auto rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-24">时间</TableHead>
-                <TableHead className="w-16">类别</TableHead>
-                <TableHead className="w-16">动作</TableHead>
-                <TableHead>规则</TableHead>
-                <TableHead className="w-28">来源</TableHead>
-                <TableHead className="w-28">rule_id</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {items.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={6} className="text-muted-foreground text-center text-xs">
-                    暂无规则变更记录
-                  </TableCell>
-                </TableRow>
-              ) : (
-                items.map((c) => (
-                  <TableRow key={c.id}>
-                    <TableCell className="text-muted-foreground font-mono text-[12px]">
-                      {new Date(c.ts).toLocaleString("zh-CN", { hour12: false })}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="secondary" className="text-[12px]">
-                        {{ command: "命令", asset: "资产", task: "任务" }[c.scope] || c.scope}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>{actionBadge(c.action)}</TableCell>
-                    <TableCell className="text-xs">
-                      <span className="font-medium">{c.rule_name || `规则 #${c.rule_id}`}</span>
-                      {(c.before || c.after) && (
-                        <span
-                          className="text-muted-foreground ml-2 font-mono text-[12px]"
-                          title={JSON.stringify({ before: c.before, after: c.after }, null, 2)}
-                        >
-                          快照可查
-                        </span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground font-mono text-[12px]">{c.actor || "—"}</TableCell>
-                    <TableCell className="text-muted-foreground font-mono text-[12px]">#{c.rule_id}</TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-function JudgeCard() {
-  const [cfg, setCfg] = React.useState<JudgeConfig>(defaultJudge());
-  const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [saving, setSaving] = React.useState(false);
-  const [usage, setUsage] = React.useState<JudgeUsage | null>(null);
-  const [resetOpen, setResetOpen] = React.useState(false);
-  const [resetting, setResetting] = React.useState(false);
-
-  // 审批用量统计:失败不打断配置页,仅在开启时拉取。
-  const loadUsage = React.useCallback(async () => {
-    try {
-      setUsage(await api.interceptJudgeUsage(30));
-    } catch {
-      // 忽略:统计不可用不应影响配置编辑
-    }
-  }, []);
-
-  async function resetUsage() {
-    setResetting(true);
-    try {
-      const r = await api.interceptResetJudgeUsage();
-      setResetOpen(false);
-      toast.success(`已清空 ${r.deleted.toLocaleString()} 条审批消耗记录`);
-      await loadUsage();
-    } catch (e) {
-      toast.error(`清空失败: ${(e as Error).message}`);
-    } finally {
-      setResetting(false);
-    }
-  }
-
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    try {
-      const [j, ps] = await Promise.all([api.interceptGetJudgeConfig(), api.llmProfiles()]);
-      setCfg(j);
-      setProfiles(ps);
-    } catch (e) {
-      toast.error(`加载模型兜底配置失败: ${(e as Error).message}`);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  // 开启后(含初次加载把开关读为 true 时)拉取审批用量统计。
-  React.useEffect(() => {
-    if (cfg.enabled) void loadUsage();
-  }, [cfg.enabled, loadUsage]);
-
-  function patch(p: Partial<JudgeConfig>) {
-    setCfg((c) => ({ ...c, ...p }));
-  }
-
-  async function save() {
-    setSaving(true);
-    try {
-      await api.interceptSetJudgeConfig(cfg);
-      toast.success("模型兜底配置已保存");
-      await load(); // 回读:提示词若清空则回填内置模板
-    } catch (e) {
-      toast.error(`保存失败: ${(e as Error).message}`);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // 开关即保存：读取服务端最新配置再合并 enabled，避免覆盖尚未保存的其他字段。
-  async function toggleEnabled(v: boolean) {
-    setSaving(true);
-    setCfg((c) => ({ ...c, enabled: v }));
-    try {
-      const latest = await api.interceptGetJudgeConfig();
-      await api.interceptSetJudgeConfig({ ...latest, enabled: v });
-      toast.success(v ? "模型兜底审批已启用" : "模型兜底审批已关闭");
-      setCfg(await api.interceptGetJudgeConfig());
-      if (v) void loadUsage();
-    } catch (e) {
-      setCfg((c) => ({ ...c, enabled: !v })); // 回滚开关
-      toast.error(`切换失败: ${(e as Error).message}`);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function restorePrompt() {
-    // 清空提示词并保存 → 服务端下次返回内置模板全文,回填到输入框。
-    setSaving(true);
-    try {
-      await api.interceptSetJudgeConfig({ ...cfg, prompt: "" });
-      const j = await api.interceptGetJudgeConfig();
-      setCfg(j);
-      toast.success("已恢复内置默认模板");
-    } catch (e) {
-      toast.error(`恢复失败: ${(e as Error).message}`);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="space-y-4">
-      {/* 启用开关 —— 独立高亮条 */}
-      <div
-        className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 ${
-          cfg.enabled ? "border-violet-400/50 bg-violet-50/40 dark:bg-violet-950/20" : "bg-muted/40"
-        }`}
-      >
-        <div className="flex items-center gap-2.5">
-          <BotIcon className={`h-5 w-5 shrink-0 ${cfg.enabled ? "text-tone-violet" : "text-muted-foreground"}`} />
-          <div>
-            <p className="text-sm leading-tight font-semibold">模型兜底审批</p>
-            <p className="text-muted-foreground mt-0.5 text-xs">
-              在<span className="text-foreground font-medium">拦截范围</span>内、且
-              <span className="text-foreground font-medium">没有任何拦截规则命中</span>的命令，才由模型做语义判断（放行
-              / 转人工 / 拦截）
-            </p>
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="text-muted-foreground text-xs">{cfg.enabled ? "已启用" : "未启用"}</span>
-          <Switch checked={cfg.enabled} disabled={loading || saving} onCheckedChange={(v) => void toggleEnabled(v)} />
-        </div>
-      </div>
-
-      {/* 审批 Token 用量统计(全局累计,独立于各模型配置) */}
-      {cfg.enabled && usage && (
-        <Card>
-          <CardContent className="p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium">审批 Token 消耗</p>
-                <p className="text-muted-foreground text-xs">
-                  模型兜底审批累计用量,单独计量(worker=judge),不与各模型配置的统计混在一起
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={loadUsage}>
-                  刷新
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-destructive hover:text-destructive h-7 text-xs"
-                  onClick={() => setResetOpen(true)}
-                >
-                  重置
-                </Button>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-              <JudgeStat label="审批调用" value={usage.calls.toLocaleString()} />
-              <JudgeStat label="输入 Token" value={fmtTokens(usage.input_tokens)} />
-              <JudgeStat label="输出 Token" value={fmtTokens(usage.output_tokens)} />
-              <JudgeStat label="缓存读" value={fmtTokens(usage.cache_read_tokens)} />
-              <JudgeStat label="缓存写" value={fmtTokens(usage.cache_write_tokens)} />
-            </div>
-            {usage.daily.length > 0 && (
-              <div className="mt-4">
-                <p className="text-muted-foreground mb-2 text-[12px] tracking-wider uppercase">
-                  近 30 天每日消耗(输入 + 输出)
-                </p>
-                <JudgeSparkbars daily={usage.daily} />
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {cfg.enabled && (
-        <div className="grid gap-4 lg:grid-cols-5">
-          {/* 左:提示词编辑器(直接展开,主区域) */}
-          <Card className="lg:col-span-3">
-            <CardContent className="flex h-full flex-col gap-2 p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-medium">审批提示词</p>
-                  <p className="text-muted-foreground text-xs">模型据此判定 ALLOW / ASK / DENY，可直接编辑</p>
-                </div>
-                <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={restorePrompt} disabled={saving}>
-                  恢复默认模板
-                </Button>
-              </div>
-              <Textarea
-                className="min-h-[22rem] flex-1 resize-none font-mono text-xs leading-relaxed"
-                value={cfg.prompt}
-                onChange={(e) => patch({ prompt: e.target.value })}
-                placeholder="留空使用内置模板"
-                spellCheck={false}
-              />
-              <p className="text-muted-foreground text-right text-[12px]">{cfg.prompt.length} 字</p>
-            </CardContent>
-          </Card>
-
-          {/* 右:判定参数(设置栏) */}
-          <Card className="lg:col-span-2">
-            <CardContent className="space-y-5 p-4">
-              <div className="space-y-4">
-                <p className="text-muted-foreground text-[12px] font-semibold tracking-wider uppercase">
-                  判定模型与策略
-                </p>
-                <Field label="审批模型">
-                  <Select value={String(cfg.profile_id || 0)} onValueChange={(v) => patch({ profile_id: Number(v) })}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={FOLLOW_ACTIVE}>跟随激活配置</SelectItem>
-                      {profiles.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.name}（{p.model}）
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field label="模型判定超时（秒）">
-                  <Input
-                    type="number"
-                    min={1}
-                    value={cfg.timeout_seconds}
-                    onChange={(e) => {
-                      const n = parseInt(e.target.value, 10);
-                      if (n > 0) patch({ timeout_seconds: n });
-                    }}
-                  />
-                </Field>
-                <Field label="模型失败时（出错 / 超时 / 无法解析）">
-                  <Select
-                    value={cfg.fail_action}
-                    onValueChange={(v) => patch({ fail_action: v as JudgeConfig["fail_action"] })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="allow">放行</SelectItem>
-                      <SelectItem value="ask">转人工审批</SelectItem>
-                      <SelectItem value="deny">拦截</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              </div>
-
-              <Separator />
-
-              <div className="space-y-4">
-                <p className="text-muted-foreground text-[12px] font-semibold tracking-wider uppercase">
-                  人工审批（模型判为「转人工」时）
-                </p>
-                <Field label="审批等待超时（秒）">
-                  <Input
-                    type="number"
-                    min={5}
-                    value={cfg.ask_timeout_seconds}
-                    onChange={(e) => {
-                      const n = parseInt(e.target.value, 10);
-                      if (n > 0) patch({ ask_timeout_seconds: n });
-                    }}
-                  />
-                </Field>
-                <Field label="超时后默认动作">
-                  <Select
-                    value={cfg.ask_timeout_action}
-                    onValueChange={(v) => patch({ ask_timeout_action: v as JudgeConfig["ask_timeout_action"] })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="deny">拦截</SelectItem>
-                      <SelectItem value="allow">放行</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
-      <div className="flex justify-end">
-        <Button size="sm" onClick={save} disabled={saving || loading}>
-          {saving ? "保存中…" : "保存配置"}
-        </Button>
-      </div>
-
-      {/* ---- 清空审批消耗记录确认 ---- */}
-      <Dialog open={resetOpen} onOpenChange={setResetOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>清空审批消耗记录</DialogTitle>
-            <DialogDescription className="text-xs">
-              将删除全部模型兜底审批的 Token 消耗计量（worker=judge），累计用量和近 30
-              天图表都会归零。此操作只清统计，不影响审批配置、拦截规则和审批历史记录。
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="outline" size="sm" onClick={() => setResetOpen(false)}>
-              取消
-            </Button>
-            <Button variant="destructive" size="sm" onClick={resetUsage} disabled={resetting}>
-              {resetting ? "清空中…" : "确认清空"}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
-}
-
 // ---- page ----
 
 export default function InterceptPage() {
   // 受控页签：原 /system/intercept/assets 跳转到 #assets 时自动落到「资产拦截」。
   //
   // 审批已独立成 /system/approvals（一级路由）：审批是高频有时效的作战动作，
-  // 不该和自治档位 / 规则版本 / 治理链这些低频配置挤在同一条页签栏里。
+  // 不该和自治档位 / 治理链这些低频配置挤在同一条页签栏里。
   // 旧链接 #approvals 仍要能用，所以这里把它重定向过去，而不是给出空白页。
-  // 四页签收敛：拦截规则（命令/资产子视角）· 自治兜底（档位 + 模型配置）·
-  // 版本审计（版本 + 变更审计）· 治理链。旧 8 页签的 hash 全部兼容映射。
+  // 三页签收敛：拦截规则（命令/资产子视角）· 自治兜底（档位 + 模型配置）· 治理链。
+  // 旧 8 页签的 hash 全部兼容映射。
   const [tab, setTab] = React.useState("rules");
   const [ruleScope, setRuleScope] = React.useState<"command" | "assets">("command");
   React.useEffect(() => {
@@ -680,11 +153,11 @@ export default function InterceptPage() {
         setTab("autonomy");
         return;
       }
-      if (hash === "changes") {
-        setTab("versions");
+      if (hash === "changes" || hash === "versions") {
+        setTab("rules");
         return;
       }
-      if (["rules", "autonomy", "versions", "governance"].includes(hash)) setTab(hash);
+      if (["rules", "autonomy", "governance"].includes(hash)) setTab(hash);
     };
     applyHash();
     window.addEventListener("hashchange", applyHash);
@@ -798,6 +271,7 @@ export default function InterceptPage() {
       timeout_enabled: rule.timeout_enabled,
       timeout_seconds: rule.timeout_seconds,
       timeout_action: rule.timeout_action,
+      match_tools: rule.match_tools ?? [],
     });
     setRegexErr("");
     setOpen(true);
@@ -831,6 +305,16 @@ export default function InterceptPage() {
       toast.error((e as Error).message);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function resetHits() {
+    try {
+      const r = await api.resetInterceptRuleHits();
+      toast.success(`已清零 ${r.reset} 条规则的命中计数`);
+      await load();
+    } catch (e) {
+      toast.error(`清零失败：${(e as Error).message}`);
     }
   }
 
@@ -915,7 +399,6 @@ export default function InterceptPage() {
         <TabsList className="max-w-full shrink-0 justify-start overflow-x-auto">
           <TabsTrigger value="rules">拦截规则</TabsTrigger>
           <TabsTrigger value="autonomy">自治兜底</TabsTrigger>
-          <TabsTrigger value="versions">版本审计</TabsTrigger>
           <TabsTrigger value="governance">治理链</TabsTrigger>
         </TabsList>
 
@@ -948,11 +431,18 @@ export default function InterceptPage() {
           ) : (
             <>
               <div className="flex items-center justify-between gap-3">
-                <p className="text-muted-foreground text-xs">按优先级（数字越大越先）逐条匹配，首条命中的规则生效</p>
-                <Button onClick={openNew} size="sm" className="shrink-0">
-                  <PlusIcon className="h-4 w-4" />
-                  新建规则
-                </Button>
+                <p className="text-muted-foreground text-xs">
+                  按优先级（数字越大越先）逐条匹配，首条命中的规则生效。「命中」为规则被匹配到的累计次数
+                </p>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button variant="ghost" size="sm" className="shrink-0 text-xs" onClick={() => void resetHits()}>
+                    命中清零
+                  </Button>
+                  <Button onClick={openNew} size="sm" className="shrink-0">
+                    <PlusIcon className="h-4 w-4" />
+                    新建规则
+                  </Button>
+                </div>
               </div>
 
               {/* ---- 拦截范围（仅命令拦截页签：工具范围决定规则匹配与模型兜底是否生效）---- */}
@@ -1013,9 +503,11 @@ export default function InterceptPage() {
                           <TableHead className="w-[72px]">优先级</TableHead>
                           <TableHead>名称</TableHead>
                           <TableHead className="w-[90px]">目标</TableHead>
+                          <TableHead className="w-[110px]">作用工具</TableHead>
                           <TableHead className="w-[80px]">类型</TableHead>
                           <TableHead>模式</TableHead>
                           <TableHead className="w-[72px]">策略</TableHead>
+                          <TableHead className="w-[84px] text-right">命中</TableHead>
                           <TableHead className="w-[64px] text-center">启用</TableHead>
                           <TableHead className="w-[80px]" />
                         </TableRow>
@@ -1032,6 +524,14 @@ export default function InterceptPage() {
                                 {rule.match_target === "tool_name" ? "工具名" : "输入内容"}
                               </span>
                             </TableCell>
+                            <TableCell className="max-w-[110px]">
+                              <span
+                                className="text-muted-foreground text-xs"
+                                title={rule.match_tools?.join(",") || "所有工具"}
+                              >
+                                {rule.match_tools?.length ? rule.match_tools.join(",") : "所有"}
+                              </span>
+                            </TableCell>
                             <TableCell>
                               <span className="text-muted-foreground text-xs">
                                 {rule.match_type === "regex" ? "正则" : "字符串"}
@@ -1044,6 +544,18 @@ export default function InterceptPage() {
                             </TableCell>
                             <TableCell>
                               <ActionBadge action={rule.action} />
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <span
+                                className="font-mono text-xs tabular-nums"
+                                title={
+                                  rule.last_hit_at
+                                    ? `最近命中：${new Date(rule.last_hit_at).toLocaleString("zh-CN", { hour12: false })}`
+                                    : "尚未命中过"
+                                }
+                              >
+                                {(rule.hit_count ?? 0).toLocaleString()}
+                              </span>
                             </TableCell>
                             <TableCell className="text-center">
                               <Switch checked={rule.enabled} onCheckedChange={() => handleToggle(rule)} />
@@ -1078,12 +590,6 @@ export default function InterceptPage() {
         <TabsContent value="autonomy" className="mt-4 flex flex-col gap-4">
           <AutonomyPanel />
           <JudgeCard />
-        </TabsContent>
-
-        {/* ---- tab: 版本审计（规则版本 + 变更审计）---- */}
-        <TabsContent value="versions" className="mt-4 flex flex-col gap-4">
-          <RuleVersionsTab />
-          <RuleChangesCard />
         </TabsContent>
 
         {/* ---- tab: 治理链 ---- */}
@@ -1158,6 +664,24 @@ export default function InterceptPage() {
             </Field>
 
             <Separator />
+
+            <Field label="作用工具（留空=所有工具，逗号分隔）">
+              <Input
+                placeholder="留空=所有工具，例如 Write,Edit,MultiEdit"
+                value={form.match_tools.join(",")}
+                onChange={(e) =>
+                  set({
+                    match_tools: e.target.value
+                      .split(",")
+                      .map((x) => x.trim())
+                      .filter(Boolean),
+                  })
+                }
+              />
+              <p className="text-muted-foreground text-[12px]">
+                敏感路径类规则填 Write,Edit,MultiEdit，避免作用在 Bash 命令上误伤读取
+              </p>
+            </Field>
 
             <Field label="拦截策略">
               <Select value={form.action} onValueChange={(v) => set({ action: v as InterceptAction })}>

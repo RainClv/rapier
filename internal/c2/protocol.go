@@ -32,13 +32,13 @@ const (
 
 // Envelope 是加密前的明文消息。Seq 单调递增，Timestamp 为 unix 秒（防重放窗口用）。
 type Envelope struct {
-	V         int             `json:"v"`          // 协议版本，恒 1
-	Type      string          `json:"type"`       // checkin/heartbeat/task/result/ack
-	BeaconID  string          `json:"beacon_id"`  // beacon 唯一 id（注册时分配）
-	Token     string          `json:"token"`      // beacon token（非 JWT）
-	Seq       int64           `json:"seq"`        // 单调递增
-	Timestamp int64           `json:"ts"`         // unix 秒
-	Payload   json.RawMessage `json:"payload"`    // 具体消息体
+	V         int             `json:"v"`         // 协议版本，恒 1
+	Type      string          `json:"type"`      // checkin/heartbeat/task/result/ack
+	BeaconID  string          `json:"beacon_id"` // beacon 唯一 id（注册时分配）
+	Token     string          `json:"token"`     // beacon token（非 JWT）
+	Seq       int64           `json:"seq"`       // 单调递增
+	Timestamp int64           `json:"ts"`        // unix 秒
+	Payload   json.RawMessage `json:"payload"`   // 具体消息体
 }
 
 // CheckinPayload 是 implant 首次注册/心跳时上报的主机画像。

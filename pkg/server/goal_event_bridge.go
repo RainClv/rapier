@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/RainClv/rapier/internal/norma/transcript"
 	"github.com/RainClv/rapier/pkg/agent"
 	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/internal/norma/transcript"
 )
 
 // 回灌器（设计文档 M4 / §10.1 / §10.3 / §11.1 / §11.7）：

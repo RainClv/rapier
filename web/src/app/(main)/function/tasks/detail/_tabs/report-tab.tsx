@@ -102,9 +102,11 @@ export function ReportTab({ taskId }: { taskId: string }) {
               <div className="flex items-center gap-1">
                 {f.report ? <MiniCopy text={f.report} /> : null}
                 {f.finding_id ? (
-                  <Button asChild size="sm" variant="ghost" title="打开漏洞详情（导出/重生成等操作在详情内）">
-                    <Link href={`/function/findings/detail?id=${f.finding_id}&context_task=${taskId}`}>
-                      详情
+                  <Button asChild size="sm" variant="ghost" title="打开漏洞报告标签（查看/导出/重生成）">
+                    <Link
+                      href={`/function/findings/detail?id=${encodeURIComponent(f.finding_id)}&context_task=${encodeURIComponent(taskId)}&from=task-report&tab=report`}
+                    >
+                      报告
                       <ArrowUpRightIcon />
                     </Link>
                   </Button>
@@ -113,7 +115,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
             </CardHeader>
             <CardContent className="p-3">
               <div className="text-muted-foreground py-4 text-center text-xs">
-                报告以 Word 公文格式交付，请点「详情」查看或导出。
+                报告以 Word 公文格式交付，点「报告」在漏洞详情页内查看或导出。
               </div>
             </CardContent>
           </Card>
@@ -144,7 +146,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
           </div>
         </CardHeader>
         <CardContent className="text-muted-foreground py-0 pb-3 text-[12px]">
-          每个漏洞的报告与漏洞详情页一致；导出、重生成等操作请点「详情」进入漏洞页进行。
+          报告已并入漏洞详情页的「报告」标签；导出、重生成请点「报告」进入。
         </CardContent>
       </Card>
       {content}

@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
+	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/pkg/agent"
 	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/pkg/intercept"
-	actool "github.com/RainClv/rapier/internal/norma/tool"
 )
 
 // 单入口目标编排的 host 工具集（设计文档 M2 / M7 / §10.5 / §11.2）。
@@ -61,10 +61,10 @@ func (s *Server) toolGoalOpen() actool.CoreTool {
 	return wrTool("goal_open",
 		"登记用户要达成的大目标（会话目标），返回 goal_id。重复登记同一句话会复用既有目标。用户给出的是要达成的结果时先调它，不要直接 spawn_task。",
 		objSchema(map[string]any{
-			"goal_text":           strParam("目标正文（用户想达成什么）"),
-			"acceptance":          strParam("可选：可核验验收标准，写成可观测/可量化的结果"),
-			"budget_usd":          map[string]any{"type": "number", "description": "可选：目标级预算上限(USD)，0=不限"},
-			"budget_tokens":       map[string]any{"type": "integer", "description": "可选：目标级 token 上限，0=不限"},
+			"goal_text":            strParam("目标正文（用户想达成什么）"),
+			"acceptance":           strParam("可选：可核验验收标准，写成可观测/可量化的结果"),
+			"budget_usd":           map[string]any{"type": "number", "description": "可选：目标级预算上限(USD)，0=不限"},
+			"budget_tokens":        map[string]any{"type": "integer", "description": "可选：目标级 token 上限，0=不限"},
 			"require_plan_confirm": map[string]any{"type": "boolean", "description": "可选：拆分后是否等用户确认再开工，默认 true"},
 		}, "goal_text"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -272,7 +272,9 @@ func (s *Server) toolGoalAbort() actool.CoreTool {
 
 // resolveGoalOpt / resolveGoal 解析 goal_id（0=当前会话目标）。
 func (s *Server) resolveGoalOpt(ctx context.Context, in json.RawMessage) (*db.ConversationGoal, error) {
-	var a struct{ GoalID int64 `json:"goal_id"` }
+	var a struct {
+		GoalID int64 `json:"goal_id"`
+	}
 	_ = json.Unmarshal(in, &a)
 	return s.resolveGoal(ctx, a.GoalID)
 }

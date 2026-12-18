@@ -2,7 +2,7 @@
 
 // 治理中心：审计视角的可验证事件链。验链状态常驻横幅，默认落在事件流。
 // 自治档位不在这里——它作用于拦截裁决，入口在「拦截规则 → 自治档位」。
-// 所有数据只读（除"拍基线"），写治理链由各业务操作自动完成。
+// 所有数据只读，写治理链由各业务操作自动完成。
 // 原独立页 /system/governance 已并入本页签；此组件由拦截页承载。
 
 import * as React from "react";
@@ -19,12 +19,10 @@ import type { GovernanceEvent, GovernanceVerify } from "@/lib/types";
 
 const KIND_LABEL: Record<string, string> = {
   "config.changed": "配置变更",
-  "config.baseline": "配置基线",
   "rule.created": "规则创建",
   "rule.updated": "规则修改",
   "rule.deleted": "规则删除",
   "rule.toggled": "规则启停",
-  "baseline.captured": "规则基线",
   "approval.decided": "审批决策",
   "window.set": "授权窗口",
   "verdict.recorded": "结论记录",
@@ -166,7 +164,6 @@ export function GovernancePanel() {
             <span className="text-muted-foreground">
               {verify.total} 条事件 · {sig?.hmac_enabled ? "HMAC 已启用" : "HMAC 未启用"}
             </span>
-            {verify.drift_count > 0 && <span className="text-rose-600">· {verify.drift_count} 项配置偏离</span>}
           </>
         ) : (
           <>

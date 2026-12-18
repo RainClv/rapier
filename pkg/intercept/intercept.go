@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RainClv/rapier/internal/governance"
 	"github.com/RainClv/rapier/pkg/db"
 )
 
@@ -70,6 +71,13 @@ func taskInfoFromCtx(ctx context.Context) (taskID, agentName string) {
 		return v.taskID, v.agentName
 	}
 	return "", ""
+}
+
+// TaskIDFromContext 返回 WithTaskContext 注入的任务 id（空串表示非任务路径，
+// 如 chat 会话）。供宿主侧的疲劳计数/审计按任务分桶使用。
+func TaskIDFromContext(ctx context.Context) string {
+	id, _ := taskInfoFromCtx(ctx)
+	return id
 }
 
 func taskEmitFromCtx(ctx context.Context) func(db.Activity) {
@@ -120,7 +128,9 @@ func (p *pendingManager) remove(id int64) {
 // as a Decision (Action ∈ allow|ask|deny; empty Action means the reply could not
 // be parsed). It is injected by the server layer so the intercept package stays
 // free of any llm dependency. profileID == 0 means "use the active/default profile".
-type Reviewer func(ctx context.Context, profileID int64, prompt string, input ReviewInput) (Decision, error)
+// effort 是本请求的推理强度覆盖（"" 继承 provider 配置，"low"/"high" 等原样
+// 下发，"off" 表示不下发）；由 JudgeConfig.ReasoningEffort 提供。
+type Reviewer func(ctx context.Context, profileID int64, prompt, effort string, input ReviewInput) (Decision, error)
 
 // Interceptor loads intercept rules from the database and evaluates them on
 // tool calls. It is safe for concurrent use.
@@ -133,6 +143,13 @@ type Interceptor struct {
 	reviewer     Reviewer      // nil = LLM fallback judge not wired
 	riskTier     RiskTierFunc  // nil = every tool needs review (pre-tier behavior)
 	trace        TraceProvider // nil = no execution context enrichment
+
+	// read-only fast-path switch: cached with a short TTL so the hot Match path
+	// avoids a DB round-trip on every Bash call. Invalidate() clears it so rule
+	// edits take effect immediately; TTL bounds staleness for direct setting writes.
+	fastPathMu sync.RWMutex
+	fastPathOn bool
+	fastPathAt time.Time
 }
 
 // SetReviewer installs the LLM fallback judge callback. Passing nil disables it.
@@ -145,7 +162,7 @@ func (i *Interceptor) SetReviewer(r Reviewer) {
 // defaultEnabledTools is the hard-coded set of tools that enter the intercept
 // rule system when no intercept_enabled_tools setting has been saved.
 var defaultEnabledTools = []string{
-	"Bash", "WebFetch", "web_search",
+	"Bash", "WebFetch",
 	"shell_open", "shell_send",
 	// job_start 的 command 同样经 /bin/sh -c 执行（体检报告 P1-2），
 	// 过去不在列表里 → 连 DB 拦截规则层都不会评估它，必须纳入。
@@ -167,6 +184,29 @@ func (i *Interceptor) Invalidate() {
 	i.cached = nil
 	i.enabledTools = nil
 	i.mu.Unlock()
+	i.fastPathMu.Lock()
+	i.fastPathAt = time.Time{} // force reload on next Match
+	i.fastPathMu.Unlock()
+}
+
+// readOnlyFastPathEnabled returns the switch with a short TTL cache. Without
+// this, every Bash tool call paid a DB round-trip just to read one boolean.
+func (i *Interceptor) readOnlyFastPathEnabled() bool {
+	const ttl = 5 * time.Second
+	i.fastPathMu.RLock()
+	if !i.fastPathAt.IsZero() && time.Since(i.fastPathAt) < ttl {
+		on := i.fastPathOn
+		i.fastPathMu.RUnlock()
+		return on
+	}
+	i.fastPathMu.RUnlock()
+
+	on := i.db.GetBool(settingReadOnlyFastPath, true)
+	i.fastPathMu.Lock()
+	i.fastPathOn = on
+	i.fastPathAt = time.Now()
+	i.fastPathMu.Unlock()
+	return on
 }
 
 func (i *Interceptor) loadLocked() error {
@@ -319,7 +359,12 @@ const (
 	settingJudgeFailAction       = "llm_judge_fail_action"
 	settingJudgeAskTimeoutSecs   = "llm_judge_ask_timeout_seconds"
 	settingJudgeAskTimeoutAction = "llm_judge_ask_timeout_action"
-	settingReadOnlyFastPath      = "intercept_readonly_fastpath" // 只读命令规则快速放行，省 judge token；默认开启
+	// settingJudgeEffort 按请求覆盖裁判的推理强度。激活 profile 常配
+	// reasoning_effort=max，裁判只做「分类 + 一句话理由」，跟着 max 走等于
+	// 每次工具调用都付满额推理延迟（实测成功均延 7.0s、15s 超时率 32%）。
+	// 取值：off = 不下发（网关忽略 effort 时退化为 profile 默认）；low/medium/high 等原样下发。
+	settingJudgeEffort      = "llm_judge_reasoning_effort"
+	settingReadOnlyFastPath = "intercept_readonly_fastpath" // 只读命令规则快速放行，省 judge token；默认开启
 )
 
 // Judge default values.
@@ -328,6 +373,9 @@ const (
 	defaultJudgeFailAction       = "allow"
 	defaultJudgeAskTimeoutSecs   = 300
 	defaultJudgeAskTimeoutAction = "deny"
+	// defaultJudgeEffort 默认按请求降到 low：判定策略不变，只压思考预算。
+	// 网关若不认这个字段就当没发，行为回到 profile 配置。
+	defaultJudgeEffort = "low"
 )
 
 // JudgeConfig is the resolved LLM-fallback-judge configuration. Prompt is always
@@ -340,6 +388,13 @@ type JudgeConfig struct {
 	FailAction        string `json:"fail_action"` // allow|ask|deny
 	AskTimeoutSeconds int    `json:"ask_timeout_seconds"`
 	AskTimeoutAction  string `json:"ask_timeout_action"` // allow|deny
+	// ReasoningEffort 是裁判请求的推理强度覆盖：off = 不下发（跟随 profile），
+	// low/medium/high/xhigh/max 原样下发。
+	ReasoningEffort string `json:"reasoning_effort"`
+	// PromptCustomized 表示 Prompt 来自用户保存的自定义值（而非内置模板）。
+	// 只读字段：由 judgeConfig 计算，SetJudgeConfig 忽略传入值。UI 用它区分
+	// 「内置模板（随版本更新）」与「自定义（需要人工维护）」。
+	PromptCustomized bool `json:"prompt_customized"`
 }
 
 // judgeConfig reads the judge configuration from settings, applying defaults for
@@ -353,10 +408,12 @@ func (i *Interceptor) judgeConfig() JudgeConfig {
 		FailAction:        i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
 		AskTimeoutSeconds: i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
 		AskTimeoutAction:  i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
+		ReasoningEffort:   i.getSettingChoice(settingJudgeEffort, defaultJudgeEffort, "off", "low", "medium", "high", "xhigh", "max"),
 	}
 	// Prompt: stored value if non-empty, else the built-in template.
 	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
 		c.Prompt = v
+		c.PromptCustomized = true
 	} else {
 		c.Prompt = DefaultJudgePrompt
 	}
@@ -429,10 +486,17 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 	if err := i.db.SetSetting(settingJudgeAskTimeoutAction, c.AskTimeoutAction); err != nil {
 		return err
 	}
+	effort := strings.TrimSpace(c.ReasoningEffort)
+	if effort == "" {
+		effort = defaultJudgeEffort
+	}
+	if err := i.db.SetSetting(settingJudgeEffort, effort); err != nil {
+		return err
+	}
 	return nil
 }
 
-// RiskTierFunc 判定工具的风险档位（由宿主注入，复用全局熔断的高风险工具口径）。
+// RiskTierFunc 判定工具的风险档位（由宿主注入，复用执行边界的高风险工具口径）。
 // 返回 true 表示该工具属"写/执行/外带"类，值得花一次模型往返复核。
 type RiskTierFunc func(tool string) bool
 
@@ -480,6 +544,45 @@ func resolveJudgeFailAction(cfgFail string) string {
 	}
 }
 
+// judgeAttempts 是单次工具调用的模型尝试上限。实测 15s 超时率 32%（78/241），
+// 其中多数是网关抖动/限流：一次重试即可救回相当一部分明确裁决，避免把一条
+// 本可判出的调用直接推给 fail_action（当前配置为 allow，等于把「没判成」变成
+// 「默认放行」）。上限 2 次，最坏耗时仍是 2×TimeoutSeconds。
+const judgeAttempts = 2
+
+// reviewWithRetry 按每次独立超时调用裁判模型，第一次出错且父 context 仍有效时
+// 重试一次。每次尝试有自己的 deadline：超时后重试需要新的预算，共用同一个
+// 15s 窗口的重试在慢网关上必然再超时，等于没重试。
+//
+// 不重试的情况：父 context 已取消（任务停止/用户中断）——重试只会再白打一次
+// 外部请求；以及第一次就成功（含模型给出的 ask/deny）。
+func (i *Interceptor) reviewWithRetry(ctx context.Context, rv Reviewer, cfg JudgeConfig, input ReviewInput) (Decision, error) {
+	var lastErr error
+	for attempt := 0; attempt < judgeAttempts; attempt++ {
+		// 父 context 已取消：不再发起新请求。
+		if ctx.Err() != nil {
+			if lastErr != nil {
+				return Decision{}, lastErr
+			}
+			return Decision{}, ctx.Err()
+		}
+		actx := ctx
+		var cancel context.CancelFunc
+		if cfg.TimeoutSeconds > 0 {
+			actx, cancel = context.WithTimeout(ctx, time.Duration(cfg.TimeoutSeconds)*time.Second)
+		}
+		dec, err := rv(actx, cfg.ProfileID, cfg.Prompt, cfg.ReasoningEffort, input)
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			return dec, nil
+		}
+		lastErr = err
+	}
+	return Decision{}, lastErr
+}
+
 // Judge runs the LLM fallback judge for a tool call that matched no rule. It
 // returns (Decision, true) when the judge produced a terminal verdict, or
 // (Decision{}, false) when the fallback is disabled or not wired (caller then
@@ -505,26 +608,21 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 	// 不创建 pending 挂起等人工——避免链路抖动时任务卡死在审批队列。
 	failAction := resolveJudgeFailAction(cfg.FailAction)
 
-	cctx := ctx
-	if cfg.TimeoutSeconds > 0 {
-		var cancel context.CancelFunc
-		cctx, cancel = context.WithTimeout(ctx, time.Duration(cfg.TimeoutSeconds)*time.Second)
-		defer cancel()
-	}
-
 	// 注入执行轮廓：孤立一条调用判不出性质，给出前序步骤与授权范围才判得准。
+	// 轮廓在每次尝试前无需重算：它是本调用的输入快照。
+	baseCtx := ctx
 	i.mu.RLock()
 	tp := i.trace
 	i.mu.RUnlock()
 	if tp != nil {
-		convID := ConvIDFromContext(cctx)
-		taskID, _ := taskInfoFromCtx(cctx)
+		convID := ConvIDFromContext(ctx)
+		taskID, _ := taskInfoFromCtx(ctx)
 		if convID > 0 || taskID != "" {
 			steps, scope, hits := tp(convID, taskID)
-			cctx = WithExecutionTrace(cctx, steps, scope, hits)
+			baseCtx = WithExecutionTrace(ctx, steps, scope, hits)
 		}
 	}
-	input, contextErr := BuildReviewInput(cctx, tool, arguments)
+	input, contextErr := BuildReviewInput(baseCtx, tool, arguments)
 	cfg.Prompt = EffectiveJudgePrompt(cfg.Prompt)
 	var out Decision
 	var err error
@@ -535,10 +633,20 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 		out = Decision{Action: "ask", ModelFallback: true, Message: "审查上下文不完整，需要人工确认：" + contextErr.Error()}
 	} else {
 		modelInput, _ = json.Marshal(input)
-		out, err = rv(cctx, cfg.ProfileID, cfg.Prompt, input)
+		out, err = i.reviewWithRetry(baseCtx, rv, cfg, input)
 	}
 	if err != nil {
-		out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: failAction, Message: "模型审批失败,按失败策略处理: " + err.Error()}
+		// 模型失败路径的兜底分档：fail_action=allow 时，一条只读探测和一条
+		// rm -rf /var/www 走同一个出口毫无道理——实测 78/247 条裁决因超时落到
+		// allow，其中包含写/删类命令。确定性高危形态（删裸设备、格式化、
+		// 无条件 SQL 破坏、停服务、篡改账号、写系统配置）在模型不可用时转人工，
+		// 其余仍按配置的 fail_action 走。判不清的一律不升级，避免噪音。
+		if failAction == "allow" && governance.DeterministicRisk(tool, arguments) == governance.RiskHigh {
+			out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: "ask",
+				Message: "模型审批失败且命令属确定性高危,转人工确认: " + err.Error()}
+		} else {
+			out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: failAction, Message: "模型审批失败,按失败策略处理: " + err.Error()}
+		}
 	}
 	switch out.Action {
 	case "allow", "ask", "deny":
@@ -612,6 +720,11 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 		return Decision{}, false
 	}
 	for _, r := range rules {
+		// match_tools 白名单非空时，规则只对列出的工具生效。敏感写入路径规则
+		// 用它限定到写文件工具，避免作用在 Bash 命令上把「读 /etc/hosts」误判。
+		if len(r.MatchTools) > 0 && !containsString(r.MatchTools, toolName) {
+			continue
+		}
 		if ruleMatches(r, toolName, input) {
 			msg := r.Message
 			if msg == "" {
@@ -631,7 +744,7 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 	}
 	// 只读快速放行：所有 deny/ask 规则都未命中后，若命令确定只读，直接放行，
 	// 不进模型审批，省下 judge 的 token 与延迟。可在设置里关闭（默认开启）。
-	if toolName == "Bash" && i.db.GetBool(settingReadOnlyFastPath, true) && isReadOnlyBash(input) {
+	if toolName == "Bash" && i.readOnlyFastPathEnabled() && isReadOnlyBash(input) {
 		return Decision{Action: "allow", RuleName: "[内置] 只读快速放行", Message: "[只读放行] 纯只读命令，规则直接放行，未调用模型"}, true
 	}
 	return Decision{}, false
@@ -756,6 +869,93 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 	if err == nil {
 		i.bindResult(ctx, id, audit)
 	}
+	// 规则命中计数：只有真实命中 DB 规则（RuleID != 0）才计数；模型裁决与只读
+	// 快路径没有规则 id，不计入。best-effort：失败不影响裁决。
+	if dec.RuleID != 0 {
+		if berr := i.db.BumpInterceptRuleHit(dec.RuleID); berr != nil {
+			log.Printf("[intercept] 规则 #%d 命中计数 +1 失败: %v", dec.RuleID, berr)
+		}
+	}
+	// 审批规则成长性：模型明确放行（status=allowed 且来源是模型）的调用，按形态
+	// 计数；同形态样本足够且全部 allow 时提升为确定性 allow 规则，后续同类调用
+	// 不再调模型。只在模型裁决上触发——规则命中行不是观察对象（会自激）。
+	if isModelAllowForGrowth(dec, status) {
+		i.observeGrowth(dec, toolName, input)
+	}
+}
+
+// observeGrowth 把一次模型 allow 裁决折进候选表，并在满足条件时提升为正式规则。
+// 失败只打日志，绝不影响本次调用结果。
+func (i *Interceptor) observeGrowth(dec Decision, toolName string, input []byte) {
+	if i.db == nil {
+		return
+	}
+	shape, ok := DetectGrowthShape(toolName, input)
+	if !ok {
+		return
+	}
+	cand, err := i.db.RecordGrowthObservation(context.Background(), db.GrowthObservation{
+		ShapeKey: shape.Key, ShapeName: shape.Name, Pattern: shape.Pattern,
+		Action: shape.Action, Message: shape.Message, AutoPromotable: shape.AutoPromotable,
+		Verdict: "allow", Sample: growthSample(input),
+	})
+	if err != nil {
+		log.Printf("[growth] 记录形态 %s 失败: %v", shape.Key, err)
+		return
+	}
+	if cand == nil || cand.Status != "observing" {
+		return
+	}
+	// 样本够了才谈提升。
+	if cand.Samples < GrowthThreshold {
+		return
+	}
+	if !shape.AutoPromotable {
+		// 不可机械证明安全的形态：转人工确认，不自动放行。
+		if err := i.db.MarkGrowthPendingReview(shape.Key); err != nil {
+			log.Printf("[growth] 形态 %s 转待确认失败: %v", shape.Key, err)
+		}
+		return
+	}
+	// 自动提升：幂等——同名规则已存在则只补关联。
+	rule, err := i.db.CreateInterceptRule(shape.Name, "tool_input", "regex", shape.Pattern, shape.Action, shape.Message,
+		growthRulePriority, true, false, 60, "deny")
+	if err != nil {
+		// 唯一约束/并发：可能已被另一个协程提升，查一下现状。
+		if rules, lerr := i.db.ListInterceptRules(); lerr == nil {
+			for _, r := range rules {
+				if r.Name == shape.Name {
+					_ = i.db.MarkGrowthPromoted(shape.Key, r.ID)
+					i.Invalidate()
+					return
+				}
+			}
+		}
+		log.Printf("[growth] 形态 %s 自动提升失败: %v", shape.Key, err)
+		return
+	}
+	_ = i.db.MarkGrowthPromoted(shape.Key, rule.ID)
+	i.Invalidate()
+	log.Printf("[growth] 形态 %s 样本 %d 全部 allow，已提升为规则 #%d %q（priority=%d）", shape.Key, cand.Samples, rule.ID, rule.Name, growthRulePriority)
+}
+
+// growthRulePriority 是自动成长规则的固定优先级：低于全部内置 deny/ask
+// （80–100），保证既有保护规则先命中；高于「只读快速放行」（它在 Match 里
+// 是规则未命中后的兜底分支，不参与优先级比较）。
+const growthRulePriority = 5
+
+// isModelAllowForGrowth 判定一条落库裁决能否作为成长样本：必须是模型真正
+// 给出的 allow（不是规则命中、不是失败兜底放行）。模型失败后按
+// fail_action=allow 放行的调用不是「模型判了 allow」——把它算作样本等于
+// 把「没判成」变成「已确认安全」。
+func isModelAllowForGrowth(dec Decision, status string) bool {
+	if status != "allowed" || dec.Action != "allow" || dec.RuleID != 0 || !strings.HasPrefix(dec.Message, "[模型]") {
+		return false
+	}
+	if strings.Contains(dec.Message, "模型审批失败") || strings.Contains(dec.Message, "模型输出无法解析") {
+		return false
+	}
+	return true
 }
 
 // HandleAsk creates a pending approval record and blocks until the user decides
@@ -775,6 +975,13 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	pendingID, err := i.db.CreateInterceptPending(ruleID, convID, taskID, agentName, toolName, input, dec.Message, audit)
 	if err != nil {
 		return false
+	}
+	// 规则命中计数：ask 规则同样算命中（一次拦截请求）。后续人工允许/拒绝
+	// 不重复计数——计数口径是「规则被匹配到」而非「最终结局」。
+	if ruleID != 0 {
+		if berr := i.db.BumpInterceptRuleHit(ruleID); berr != nil {
+			log.Printf("[intercept] 规则 #%d 命中计数 +1 失败: %v", ruleID, berr)
+		}
 	}
 
 	i.bindResult(ctx, pendingID, audit)
@@ -871,4 +1078,14 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool) error {
 	}
 	i.pending.resolve(pendingID, allowed)
 	return nil
+}
+
+// containsString 判断字符串切片是否包含 v（小切片，线性即可）。
+func containsString(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }

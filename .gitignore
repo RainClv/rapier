@@ -24,19 +24,33 @@ web/next-env.d.ts
 *.swp
 *.swo
 
+# npm 缓存：browser MCP 的 npx @playwright/mcp 用它，避免写到 root 拥有的 ~/.npm
+/.npm-cache/
+/.npmrc
+/.pnpm-store/
+
+# 本地隔离的 Go 构建缓存与模块缓存（编译加速用，不入库）
+/.gocache*/
+/.gopath*/
+/.gomodcache/
+
+# 验证/浏览器/临时中间产物
+/.tmp-verify/
+/.playwright-cli/
+/.playwright-mcp/
+
 # docs
-# 产品文档按读者目的整理为四份；完整文档集见 docs/README.md，其余本地草稿不发布。
+# 产品文档按读者目的整理为五份；完整文档集见 docs/README.md，其余本地草稿不发布。
 /docs/*
 !/docs/README.md
 !/docs/overview.md
+!/docs/product.md
 !/docs/guide.md
 !/docs/capabilities.md
 !/docs/reference.md
-!/docs/概览.md
-!/docs/指南.md
-!/docs/能力.md
-!/docs/参考.md
-!/docs/prompts/
+!/docs/version-history.md
+!/docs/task-flow-diagram.md
+!/docs/images/
 
 # os
 .DS_Store
@@ -65,6 +79,8 @@ Thumbs.db
 /server/initial_password
 # 启动脚本从 .env 派生的 0600 运行环境文件（含 DSN 明文密码）
 /rapier.env
+/rapier.log
+/rapier.manual.log
 
 # Docker 部署生成的本地环境（含密码/密钥，不提交）
 .env

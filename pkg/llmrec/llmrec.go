@@ -8,14 +8,12 @@ import (
 	"encoding/json"
 	"iter"
 	"log"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/internal/auditctx"
 	"github.com/RainClv/rapier/internal/norma/llm"
 	"github.com/RainClv/rapier/internal/norma/transcript"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 type taskIDContextKey struct{}
@@ -280,7 +278,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 && usage.ReasoningTokens == 0 {
 		return
 	}
-	id, err := r.pg.InsertLLMUsageReturningID(&db.LLMUsage{
+	err := r.pg.InsertLLMUsage(&db.LLMUsage{
 		TaskID:        taskID,
 		ExplorationID: expID,
 		Worker:        worker,
@@ -297,24 +295,6 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 	if err != nil {
 		log.Printf("[llmusage] insert: %v", err)
 		return
-	}
-	// P1-1：把这次模型调用挂到关联链上。correlation 由 run 的 ctx 带入；
-	// 后台路径没有时跳过，不臆造关联。开关关闭时 AppendAuditEvent 直接返回。
-	if corr := auditctx.CorrelationFrom(ctx); corr != "" && id > 0 {
-		detail, _ := json.Marshal(map[string]string{
-			"model": r.model, "profile": r.prof, "worker": worker,
-			"status": status, "latency_ms": strconv.Itoa(latencyMs),
-		})
-		if aerr := r.pg.AppendAuditEvent(ctx, &db.AuditEvent{
-			TaskID:        taskID,
-			IntentID:      auditctx.IntentFrom(ctx),
-			CorrelationID: corr,
-			Kind:          db.AuditModelCall,
-			ModelCallID:   strconv.FormatInt(id, 10),
-			Detail:        string(detail),
-		}); aerr != nil {
-			log.Printf("[audit] model_call 入链失败: %v", aerr)
-		}
 	}
 }
 

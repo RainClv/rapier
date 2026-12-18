@@ -20,11 +20,11 @@ import (
 // DetectionEvent 是一条检测侧采集事件。字段对齐 ATT&CK DET0300 的现成清单：
 // Sysmon 1(进程创建)/7(映像加载)/10(进程访问)、DotNET AssemblyLoad、AMSI content+verdict。
 type DetectionEvent struct {
-	Source   string            `json:"source"`   // sysmon_1 / sysmon_7 / sysmon_10 / dotnet_assembly / amsi
-	Channel  string            `json:"channel"`  // ETW / AMSI / Defender / SigmaHQ:<id>
-	Verdict  string            `json:"verdict"`  // clean / detected / blocked / unknown
-	Fields   map[string]string `json:"fields"`   // 规则匹配用的键值（Image、CommandLine、TargetProcess 等）
-	Raw      string            `json:"raw"`      // 可选原始正文（最小命中字节用）
+	Source  string            `json:"source"`  // sysmon_1 / sysmon_7 / sysmon_10 / dotnet_assembly / amsi
+	Channel string            `json:"channel"` // ETW / AMSI / Defender / SigmaHQ:<id>
+	Verdict string            `json:"verdict"` // clean / detected / blocked / unknown
+	Fields  map[string]string `json:"fields"`  // 规则匹配用的键值（Image、CommandLine、TargetProcess 等）
+	Raw     string            `json:"raw"`     // 可选原始正文（最小命中字节用）
 }
 
 // SigmaRule 是一条最小 Sigma-like 规则：字段子串匹配全部条件即命中。
@@ -32,12 +32,12 @@ type DetectionEvent struct {
 // 足够把「是否绕过」变成可复现测试；完整规则集由运营维护在技能文档里，
 // 代码只保留少量有明确 ATT&CK 检测策略出处的锚点规则。
 type SigmaRule struct {
-	ID       string            `json:"id"`
-	Name     string            `json:"name"`
-	Technique string           `json:"technique"` // ATT&CK 技术 id（如 T1055.012）
-	DetectID string            `json:"detect_id"` // ATT&CK 检测策略 id（如 DET0382）
-	Fields   map[string]string `json:"fields"`    // 全部字段需 contains 对应值
-	Severity string            `json:"severity"`  // high / medium / low
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Technique string            `json:"technique"` // ATT&CK 技术 id（如 T1055.012）
+	DetectID  string            `json:"detect_id"` // ATT&CK 检测策略 id（如 DET0382）
+	Fields    map[string]string `json:"fields"`    // 全部字段需 contains 对应值
+	Severity  string            `json:"severity"`  // high / medium / low
 }
 
 // builtinRules 收录几条有明确出处的锚点规则；命中即判未生效。
@@ -68,12 +68,12 @@ var builtinRules = []SigmaRule{
 
 // EvasionVerdict 是判定结果。Effective 只在「回连成功 AND 检测干净 AND 无规则命中」时为真。
 type EvasionVerdict struct {
-	Effective   bool        `json:"effective"`
-	Reason      string      `json:"reason"`
-	BeaconOK    bool        `json:"beacon_ok"`
-	VerdictClean bool       `json:"verdict_clean"`
-	Matched     []SigmaRule `json:"matched"`
-	BlockedAt   string      `json:"blocked_at,omitempty"` // 被拦阶段：landing/script/process/behavior/network/allowlist
+	Effective    bool        `json:"effective"`
+	Reason       string      `json:"reason"`
+	BeaconOK     bool        `json:"beacon_ok"`
+	VerdictClean bool        `json:"verdict_clean"`
+	Matched      []SigmaRule `json:"matched"`
+	BlockedAt    string      `json:"blocked_at,omitempty"` // 被拦阶段：landing/script/process/behavior/network/allowlist
 }
 
 // Judge 做双条件判据 + 检测规则离线回放。

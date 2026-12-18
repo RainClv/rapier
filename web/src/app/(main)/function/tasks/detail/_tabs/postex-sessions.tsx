@@ -16,8 +16,7 @@ import type { PostexArtifact, PostexSession } from "@/lib/types";
 // 供给链与 agent 写入侧严格对称：
 //   postex_session_register → postex_sessions
 //   postex_cmd_record       → postex_artifacts(kind=command_output)
-// 命令可由 worker 实际发出并收证，或经 C2 控制台下发后自动收证。这里只做只读展示，
-// 下发命令与 beacon 审批集中在 /function/c2。
+// 命令由 worker 实际发出并收证，这里只做只读展示。
 // 模型自述一律 unverified，只有工件（命令回显正文 + 哈希）才是机器可核验凭据。
 
 const stateLabel: Record<string, string> = {
@@ -113,8 +112,7 @@ export function PostexSessions({ taskId }: { taskId: string }) {
           会话与命令回显
         </CardTitle>
         <CardDescription className="text-xs">
-          命令回显经 postex_cmd_record 收证，或由 C2 控制台下发后自动收证。
-          模型自述不算证据，只有工件正文与哈希可机器核验。
+          命令回显经 postex_cmd_record 收证。模型自述不算证据，只有工件正文与哈希可机器核验。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

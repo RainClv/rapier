@@ -146,4 +146,12 @@ type CompletionRequest struct {
 	// tokens on reasoning and never replays thinking blocks (which Anthropic
 	// rejects when thinking is off).
 	Thinking string
+	// ReasoningEffort overrides Config.ReasoningEffort for THIS request only.
+	// "" inherits the provider config; "off" suppresses it entirely for this
+	// request; any other value ("low"/"medium"/"high"/"xhigh"/"max") is sent as
+	// the per-request effort. Classification-style calls (the intercept fallback
+	// judge) set "low": they only need a verdict plus one sentence, and a
+	// profile configured with effort=max otherwise pays full reasoning latency
+	// on every single tool call.
+	ReasoningEffort string
 }

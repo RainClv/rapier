@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/internal/governance"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // mustJSON / mustJSONString 把治理快照编成 JSONB 字节。编失败返回 nil（空快照），
@@ -124,6 +124,9 @@ func (s *Server) govSetAutonomy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// 档位变更后清空进程内抗疲劳计数：旧档位累计的连续放行次数对新档位无意义，
+	// 不清会让新档位的第一次判定直接撞上疲劳阈值被强制回问。
+	judgeFatigue.Reset()
 	ev := &db.GovernanceEvent{
 		Kind: db.GovConfigChanged, Scope: db.GovScopeConfig, Ref: db.SettingAutonomy,
 		Actor: ruleChangeActor(r), Before: json.RawMessage(govJSONString(old)), After: json.RawMessage(govJSONString(level)),
@@ -148,7 +151,7 @@ func (s *Server) govSignatureStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"hmac_enabled": ok && strings.TrimSpace(v) != "",
-		"chain_ok": brokenAt == 0, "broken_at": brokenAt, "total": total,
+		"chain_ok":     brokenAt == 0, "broken_at": brokenAt, "total": total,
 	})
 }
 
@@ -175,7 +178,7 @@ func (s *Server) recordConfigChanges(r *http.Request, before map[string]string) 
 		}
 		ev := &db.GovernanceEvent{
 			Kind: db.GovConfigChanged, Scope: db.GovScopeConfig, Ref: key,
-			Actor: actor,
+			Actor:  actor,
 			Before: []byte(govJSONString(beforeVal)), After: []byte(govJSONString(afterVal)),
 			Detail: "系统设置变更",
 		}

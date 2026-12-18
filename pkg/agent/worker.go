@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/pkg/intercept"
 	"github.com/RainClv/rapier/internal/norma/agentcore"
 	"github.com/RainClv/rapier/internal/norma/harness"
 	"github.com/RainClv/rapier/internal/norma/llm"
 	"github.com/RainClv/rapier/internal/norma/permission"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/internal/norma/transcript"
+	"github.com/RainClv/rapier/pkg/db"
+	"github.com/RainClv/rapier/pkg/intercept"
 )
 
 // Worker is an LLM work agent (docs §4.4): it claims ONE intent, completes it
@@ -25,52 +25,25 @@ import (
 // FACTS it found back into the graph, and stops. It does NOT generate new
 // directions (that is the planner's job) and does NOT keep exploring toward the
 // goal on its own. Multiple workers run concurrently as goroutines.
-// WebSearchOpts is the web-search backend selection the server pushes into each
-// agent (planner/worker/main). Enabled=false leaves the web_search tool off.
-// Backend is "ddgs" (no key), "brave-free" (BraveKey required), "tavily"
-// (TavilyKey required), or "deepseek" (DeepSeek* required, filled from the
-// active LLM profile). It maps directly onto agentcore.Options.
-// Proxy is a dedicated egress proxy for the search request (http/https/socks5),
-// independent of the traffic-recording MITM proxy — set it when the search endpoint
-// is only reachable via a VPN/SOCKS proxy. Empty = direct.
-//
-// 注意 deepseek 后端与其它三个的性质不同：DeepSeek 没有可直接调用的搜索接口，
-// 搜索只存在于其 Anthropic 兼容 messages 接口内部(web_search_20250305 server
-// tool)，因此每次搜索会消耗一次模型调用，且搜索请求由 DeepSeek 服务端发出——
-// 不经过本机 Proxy，也不会进流量留痕。
-type WebSearchOpts struct {
-	Enabled   bool
-	Backend   string
-	BraveKey  string
-	TavilyKey string
-	Proxy     string
-	// DeepSeek* 来自当前激活的 LLM 配置(仅 anthropic 格式的 DeepSeek 官方端点)，
-	// 不单独配置，随 LLM 配置切换而变。
-	DeepSeekBaseURL string
-	DeepSeekAPIKey  string
-	DeepSeekModel   string
-}
-
 type Worker struct {
 	findingRecorder FindingRecorder
 	beliefRecorder  BeliefRecorder // 控制平面写入口（coverage 模式才注入）
 	// evidenceReplay reads back a finding's bound raw request so the worker can
 	// re-send it and compare mechanically (P7-2). nil = tool unavailable.
-	evidenceReplay EvidenceReplay
+	evidenceReplay  EvidenceReplay
 	patchStore      PatchStore      // P1-M3：补丁草案读写与验证结论写回
 	postexStore     PostexStore     // 后渗透：外部 C2 回显工件登记
 	postexWindowEnd func() int64    // G3 授权窗口结束（unix 秒，0=不限）
 	checkpointStore CheckpointStore // v4 P1：串行链 checkpoint
 	prov            llm.Provider
-	model          string
-	workDir        string
-	proxyAddr      string
-	proxyCACert    string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
-	webSearch      WebSearchOpts     // web_search tool backend selection (off by default)
-	tx             *transcript.Store // raw LLM conversation persistence (nil = off)
-	window         int               // context window in tokens (for compaction)
-	windowFn       func() int        // optional dynamic task-chain minimum
-	maxTurns       int               // max agent turns per run (0 = unlimited)
+	model           string
+	workDir         string
+	proxyAddr       string
+	proxyCACert     string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
+	tx              *transcript.Store // raw LLM conversation persistence (nil = off)
+	window          int               // context window in tokens (for compaction)
+	windowFn        func() int        // optional dynamic task-chain minimum
+	maxTurns        int               // max agent turns per run (0 = unlimited)
 	// runTimeout is the wall-clock budget for the main exploration of one intent
 	// (0 = unlimited). When it fires, the run is cut and a settlement round is
 	// forced so already-identified facts get written back instead of being lost.
@@ -203,9 +176,6 @@ func (w *Worker) compactionWindow() int {
 // traffic through, plus the CA cert path WebFetch trusts to verify HTTPS through
 // that MITM proxy. Empty addr disables the hint.
 func (w *Worker) SetProxy(addr, caCert string) { w.proxyAddr, w.proxyCACert = addr, caCert }
-
-// SetWebSearch selects the web_search backend for this worker (off by default).
-func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
 
 // SetUAPool 注入客户端 UA 池（settings web_ua_pool 解析结果）。空 = 用默认池。
 // 领域执行器按任务 ID 稳定从中取一个，替代写死的工具指纹。
@@ -652,16 +622,6 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// WebFetch 是模型直接给 URL 的出网点，与 http_request 同口径挂自保护守卫。
 		WebFetchGuardValidateURL: webFetchValidate,
 		WebFetchGuardDialControl: webFetchDial,
-		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
-		// WebSearchProxy 是独立的出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
-		EnableWebSearch:       w.webSearch.Enabled,
-		WebSearchBackend:      w.webSearch.Backend,
-		BraveSearchAPIKey:     w.webSearch.BraveKey,
-		TavilySearchAPIKey:    w.webSearch.TavilyKey,
-		DeepSeekSearchBaseURL: w.webSearch.DeepSeekBaseURL,
-		DeepSeekSearchAPIKey:  w.webSearch.DeepSeekAPIKey,
-		DeepSeekSearchModel:   w.webSearch.DeepSeekModel,
-		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
 		BashEnv:    proxyEnv(w.proxyAddr, w.proxyCACert),
 		WorkingDir: runDir,

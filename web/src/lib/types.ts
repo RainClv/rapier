@@ -1327,45 +1327,6 @@ export interface Audit {
   attributions?: Record<string, number>;
 }
 
-// ---- 审计关联链（P1-1）----
-// GET /api/audit/chain 的单个事件（对齐 db.AuditEvent）。
-export interface AuditChainEvent {
-  id: number;
-  ts: string;
-  task_id: string;
-  intent_id: number;
-  correlation_id: string;
-  kind: string;
-  model_call_id?: string;
-  tool_call_id?: string;
-  approval_id?: number;
-  result_hash?: string;
-  prev_hash: string;
-  event_hash: string;
-  detail?: string;
-}
-export interface AuditChainResult {
-  task_id: string;
-  events: AuditChainEvent[];
-  count: number;
-}
-// GET /api/audit/verify
-export interface AuditVerifyResult {
-  task_id: string;
-  ok: boolean;
-  broken_at: number;
-}
-// GET /api/audit/orphans（对齐 server.OrphanReport）
-export interface AuditOrphanReport {
-  task_id: string;
-  window_seconds: number;
-  traffic_correlations: string[];
-  audit_correlations: string[];
-  orphans: string[];
-  orphan_count: number;
-  note?: string;
-}
-
 // ---- Traffic ----
 export interface TrafficExchange {
   id: string;
@@ -1403,8 +1364,6 @@ export interface TrafficHost {
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
-  agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认关闭；不影响人工绑定
-  postex_enabled?: boolean; // 后渗透能力总开关，默认关闭（存量任务零变化）
   // 把捕获流量额外转发一份给 yak 的 MITM（链式代理，RAPIER 自己照常落库）
   traffic_yak_forward?: boolean;
   traffic_yak_upstream?: string; // 当前占用的上游（形如 http://127.0.0.1:8089）
@@ -1413,20 +1372,12 @@ export interface Settings {
   // 非空时只有清单内的目标走 yak，其余流量仍按原出口出网。
   traffic_yak_forward_targets?: string;
   llm_record: boolean; // LLM 录制开关（默认关）；关闭时不记录任何 LLM 调用
-  // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
-  // (the values are never returned). On PUT, send the corresponding field to set/clear.
-  web_search_enabled: boolean;
-  web_search_backend: string; // "ddgs" | "brave-free" | "tavily" | "deepseek"
-  brave_key_set: boolean;
-  tavily_key_set: boolean;
-  // write-only: only sent on PUT to store/clear the key.
-  brave_search_api_key?: string;
-  tavily_search_api_key?: string;
-  // 独立出口代理(http/https/socks5)，用于访问搜索端点；与记录流量的 MITM 代理无关。空=直连。
-  web_search_proxy?: string;
-  // 全局出口代理(http/https/socks5，可带 user:pass)，所有目标流量走它。开启流量捕获时作为
-  // MITM 上游；关闭捕获时直接注入 agent 的 bash/WebFetch。空=直连。
+  // 生效的全局出口代理(http/https/socks5)，开关关闭或地址为空时返回空(直连)。
   global_proxy?: string;
+  // 全局代理启用开关(缺省 true)。关闭时所有出口回直连，但地址仍保留。
+  global_proxy_enabled?: boolean;
+  // 已保存的代理地址(不受开关影响)，供 UI 在开关关闭时也回填输入框。
+  global_proxy_configured?: string;
   python_interpreter?: string; // 自定义脚本工具的 python 解释器路径(空=运行时检测)
   workers?: number; // 并发工作 agent 数(默认3)；对之后启动的任务生效
   // 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
@@ -1470,30 +1421,10 @@ export interface Settings {
   codeaudit_backend?: "builtin" | "semgrep";
   codeaudit_roots?: string;
   codeaudit_timeout_sec?: number;
-  codeaudit_image?: string; // P0-2 全局护栏（默认关闭、预算 0=不限）。熔断状态与累计用量走 /api/global-guard。
-  kill_switch_enabled?: boolean;
-  blast_high_risk_calls?: number;
-  blast_outbound_requests?: number;
-  blast_outbound_seconds?: number;
-  // P1-1 审计关联链（默认关闭）。开启后 run 起止、模型调用、工具调用/结果、
-  // 审批与出站请求写 append-only 哈希链，可按 correlation 前向追溯并校验篡改。
-  audit_chain_enabled?: boolean;
+  codeaudit_image?: string;
   // coverage 模式未决 cell 容差（0=严格全收敛；N=剩余未决≤N 即可收官）。
   // 只放宽「何时停」；negated_no_proof 与方法学硬缺口不受此值影响。
   coverage_unknown_tolerance?: number;
-}
-
-export interface GlobalGuardStatus {
-  initialized: boolean;
-  enabled: boolean;
-  tripped: boolean;
-  reason?: string;
-  high_risk_calls?: number;
-  high_risk_limit?: number;
-  outbound_requests?: number;
-  outbound_limit?: number;
-  outbound_seconds?: number;
-  blast_window_start?: number;
 }
 
 // ---- 模型定价（按金额早停用，见 /api/settings/model-prices）----
@@ -1711,7 +1642,6 @@ export interface Agent {
   llm_profile_id?: number | null; // 绑定的 LLM 配置；null/absent = 跟随任务/会话/全局
   max_turns?: number; // 0 = 无限制
   run_seconds?: number; // worker 单次运行墙钟上限(秒)；0 = 无限制
-  web_search?: boolean; // 是否启用网络搜索(受系统全局开关门控)
   interactive_shell?: boolean; // 是否启用交互式 shell(持久 PTY 会话工具族)
   // P3 触发后处理策略(仅自定义 agent 有意义)
   trigger_run_mode?: "serial" | "parallel"; // 串行排队 / 每次触发各自并发一个会话
@@ -2029,6 +1959,11 @@ export interface InterceptRule {
   timeout_enabled: boolean;
   timeout_seconds: number;
   timeout_action: "deny" | "allow";
+  // 命中计数：规则被匹配命中的累计次数与最近命中时间（由拦截器落库时原子 +1）。
+  hit_count?: number;
+  last_hit_at?: string;
+  // 作用工具白名单（空=所有工具）。敏感写入路径规则用它限定到写文件工具。
+  match_tools?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -2107,6 +2042,12 @@ export interface JudgeConfig {
   fail_action: "allow" | "ask" | "deny"; // 模型出错/超时/不可解析时的回退
   ask_timeout_seconds: number; // 模型判 ask 转人工后的审批等待超时
   ask_timeout_action: "allow" | "deny"; // 审批超时后的默认动作
+  // 裁判请求的推理强度覆盖：off = 不下发（跟随 profile 配置）；
+  // 分类任务默认 low，避免跟着 profile 的 max 付满额推理延迟。
+  reasoning_effort: "off" | "low" | "medium" | "high" | "xhigh" | "max";
+  // 只读：Prompt 是否为用户保存的自定义值（false = 内置模板，随版本更新）。
+  // SetJudgeConfig 忽略该字段。
+  prompt_customized?: boolean;
 }
 
 // JudgeUsage: 模型兜底审批(judge 通道)的累计 token 用量 + 近 N 天每日序列。
@@ -2116,6 +2057,68 @@ export interface JudgeDayUsage {
   input_tokens: number;
   output_tokens: number;
 }
+// JudgeInsights: 兜底决策分布诊断（规则/模型/只读放行/判据编号/档位改写/抗疲劳/轮廓注入）。
+// 数据从 intercept_pending 历史推导，不需要新表；用于「自治兜底」页直接看策略与接线是否健康。
+export interface JudgeInsights {
+  days: number;
+  total: number;
+  by_source: Record<string, number>;
+  by_status: Record<string, number>;
+  rule_codes: Record<string, number>;
+  autonomy_upgraded: number;
+  autonomy_downgraded: number;
+  autonomy_fatigue: number;
+  model_failures: number;
+  readonly_fastpath: number;
+  trace_with_steps: number;
+  trace_total: number;
+  pending_now: number;
+}
+
+// JudgeLatencyStats: judge 通道真实调用延迟与缓存命中（llm_usage worker='judge'）。
+// cache_hit_calls 恒为 0 说明网关不转发 cache_control——换裁判专用 profile 是唯一出路。
+export interface JudgeLatencyStats {
+  calls: number;
+  ok_calls: number;
+  error_calls: number;
+  avg_latency_ms: number;
+  p50_latency_ms: number;
+  p95_latency_ms: number;
+  avg_input_tokens: number;
+  cache_hit_calls: number;
+}
+
+// ---- 审批规则成长性 ----
+export interface GrowthCandidate {
+  shape_key: string;
+  shape_name: string;
+  pattern: string;
+  action: string;
+  message: string;
+  auto_promotable: boolean;
+  status: "observing" | "pending_review" | "promoted" | "rejected" | "demoted" | string;
+  samples: number;
+  allows: number;
+  asks: number;
+  denies: number;
+  samples_json: string[];
+  rule_id?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GrowthSummary {
+  model_verdicts: number;
+  rule_verdicts: number;
+  growth_hits: number;
+  fastpath_hits: number;
+  model_share_pct: number;
+  growth_share_pct: number;
+  promoted_rules: number;
+  candidates: number;
+  model_calls_saved: number;
+}
+
 export interface JudgeUsage {
   calls: number;
   input_tokens: number;
@@ -2517,108 +2520,6 @@ export interface PostexSummary {
   c2_audit?: C2AuditSummary;
 }
 
-// ---- C2 控制（自建 listener/implant/beacon） ----
-
-export interface C2Listener {
-  id: number;
-  task_id: number | null;
-  name: string;
-  bind_addr: string;
-  profile: string;
-  enabled: boolean;
-  created_at: string;
-}
-export interface C2Beacon {
-  beacon_id: string;
-  hostname: string;
-  username: string;
-  privilege: string;
-  os: string;
-  arch: string;
-  /** pending = 待人工审批；active 才能领任务；rejected 是终态 */
-  state: "pending" | "active" | "dead" | "killed" | "rejected";
-  last_checkin: string | null;
-  postex_session_id: number | null;
-  tags: string;
-  approved_by: string;
-  approved_at: string | null;
-  reject_reason: string;
-}
-export interface C2Task {
-  id: number;
-  beacon_id: string;
-  cmd: string;
-  state: "pending" | "sent" | "done" | "failed" | "cancelled";
-  issued_at: string | null;
-  created_at: string;
-}
-export interface C2Result {
-  id: number;
-  c2_task_id: number;
-  exit_code: number;
-  output_sha256: string;
-  output_size: number;
-  hash_verified: boolean;
-  postex_artifact_id: number | null;
-  created_at: string;
-  /** 有落盘正文可单独取（走 /c2/results/{id}/body） */
-  has_body?: boolean;
-}
-
-// 回显正文（按需单取，列表只回哈希）
-export interface C2ResultBody {
-  id: number;
-  c2_task_id: number;
-  beacon_id: string;
-  exit_code: number;
-  output_sha256: string;
-  output_size: number;
-  hash_verified: boolean;
-  body: string;
-  truncated: boolean;
-  body_file: string;
-}
-
-// 载荷目录（固定模板 + 校验过的 ip/port，不接受自由片段拼装）
-export interface PayloadShell {
-  id: string;
-  platforms: string[];
-  label: string;
-  note?: string;
-}
-export interface PayloadCatalogue {
-  shells: PayloadShell[];
-  encodings: string[];
-  platforms: string[];
-}
-export interface RenderedPayload {
-  command: string;
-  shell: string;
-  label: string;
-  encoding: string;
-  platform: string;
-  /** 平台没有执行它——只是建议文本 */
-  executed: boolean;
-}
-
-// C2 命令执行审计链事件（append-only 哈希链）
-export interface C2CommandLogEvent {
-  id: number;
-  ts: string;
-  beacon_id: string;
-  kind: "dispatch" | "result";
-  operator: string;
-  c2_task_id: number;
-  cmd: string;
-  command_sha256: string;
-  exit_code: number;
-  output_sha256: string;
-  hash_verified: boolean;
-  prev_hash: string;
-  event_hash: string;
-  signature?: string;
-}
-
 // ---- 目标（资产树跨任务复用按目标绑定） ----
 
 export interface TargetInfo {
@@ -2645,18 +2546,10 @@ export interface GovernanceEvent {
   signature?: string;
 }
 
-export interface ConfigDrift {
-  key: string;
-  expected: string;
-  actual: string;
-}
-
 export interface GovernanceVerify {
   chain_ok: boolean;
   broken_at: number;
   total: number;
-  drift: ConfigDrift[];
-  drift_count: number;
 }
 
 // Authorization 是任务绑定的授权凭证：授权书编号、授权人、范围、有效期。
@@ -2679,16 +2572,6 @@ export interface AuthorizationResponse {
   bound: boolean;
   authorization?: Authorization;
   statement?: string;
-}
-
-export interface RuleVersion {
-  event_id: number;
-  ts: string;
-  kind: string;
-  actor: string;
-  before?: unknown;
-  after?: unknown;
-  detail?: string;
 }
 
 export interface TaskLiveness {

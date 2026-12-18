@@ -12,10 +12,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/pkg/agent"
 	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/pkg/intercept"
-	actool "github.com/RainClv/rapier/internal/norma/tool"
 )
 
 func (s *Server) listActiveFindingRetests(w http.ResponseWriter, r *http.Request) {

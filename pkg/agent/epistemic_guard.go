@@ -57,9 +57,10 @@ func factText(payload map[string]any) string {
 // enforceFalsifiability（支柱一）：对否定结论施加可证伪契约。
 //
 // 契约字段（写进 payload，供支柱二与 planner 读取）：
-//   claim_scope：断言范围（字典/身份/参数/主机），默认从 conditions 推导；
-//   falsifier：什么证据出现即推翻该结论（一句关键词串）；
-//   exhaustion：exhaustive | sampled | single_probe（穷尽度）。
+//
+//	claim_scope：断言范围（字典/身份/参数/主机），默认从 conditions 推导；
+//	falsifier：什么证据出现即推翻该结论（一句关键词串）；
+//	exhaustion：exhaustive | sampled | single_probe（穷尽度）。
 //
 // 规则：否定结论若想成为 confirmed（observed），必须同时具备 falsifier 与
 // exhaustion=exhaustive；否则强制降为 candidate 并打 epistemic=unfalsified 标记。
@@ -125,9 +126,9 @@ type Revision struct {
 
 // ScanResult 供 planner 态势注入 + 测试断言。
 type ScanResult struct {
-	Revisions      []Revision      `json:"revisions,omitempty"`
-	StaleIntents   []int64         `json:"stale_intents,omitempty"`
-	StaleGoals     []int64         `json:"stale_goals,omitempty"`
+	Revisions    []Revision `json:"revisions,omitempty"`
+	StaleIntents []int64    `json:"stale_intents,omitempty"`
+	StaleGoals   []int64    `json:"stale_goals,omitempty"`
 }
 
 // Scan 执行图级翻案。返回本轮新翻转的否定 fact 及受污染的依赖方。
@@ -305,12 +306,12 @@ type DriftDetector struct {
 
 // DriftSignal 注入 planner 态势。
 type DriftSignal struct {
-	Triggered      bool    `json:"triggered"`
-	RootFactID     int64   `json:"root_fact_id,omitempty"`
-	RootClaim      string  `json:"root_claim,omitempty"`
-	ExhaustedCount int     `json:"exhausted_count"`
-	WindowCount    int     `json:"window_count"`
-	Note           string  `json:"note,omitempty"`
+	Triggered      bool   `json:"triggered"`
+	RootFactID     int64  `json:"root_fact_id,omitempty"`
+	RootClaim      string `json:"root_claim,omitempty"`
+	ExhaustedCount int    `json:"exhausted_count"`
+	WindowCount    int    `json:"window_count"`
+	Note           string `json:"note,omitempty"`
 }
 
 func (d DriftDetector) Analyze(ts *db.ExplorationStore) DriftSignal {

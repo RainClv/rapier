@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/internal/norma/agentcore"
 	"github.com/RainClv/rapier/internal/norma/llm"
 	acperm "github.com/RainClv/rapier/internal/norma/permission"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/internal/norma/transcript"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // goalsDefaultTmpl is the built-in EDITABLE body (段 [A]) of the goals-decomposer

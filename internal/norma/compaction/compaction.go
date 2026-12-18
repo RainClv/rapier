@@ -22,6 +22,7 @@ package compaction
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 
@@ -61,7 +62,7 @@ func (c *Config) defaults() {
 // deliberately excludes LS/MultiEdit/NotebookEdit.
 var compactableTools = map[string]bool{
 	"Read": true, "Bash": true, "Grep": true, "Glob": true,
-	"WebFetch": true, "WebSearch": true, "Edit": true, "Write": true,
+	"WebFetch": true, "Edit": true, "Write": true,
 }
 
 const (
@@ -302,6 +303,11 @@ func (c *Compactor) autoCompact(ctx context.Context, msgs []llm.Message, preTok 
 	if c.summarize == nil || c.tripped {
 		return msgs, false
 	}
+	// A cancelled request must not burn the compactor's failure budget: the
+	// next prompt arrives with a fresh ctx and should still get AutoCompact.
+	if ctx.Err() != nil {
+		return msgs, false
+	}
 	start, tailStart := c.workingBounds(msgs)
 	if tailStart <= start {
 		return msgs, false
@@ -312,9 +318,14 @@ func (c *Compactor) autoCompact(ctx context.Context, msgs []llm.Message, preTok 
 	}
 	summary, err := c.summarize(ctx, toSummarize)
 	if err != nil {
-		c.failures++
-		if c.failures >= maxAutoCompactFails {
-			c.tripped = true
+		// Cancellation/deadline is a caller-side condition, not a summarizer
+		// failure. Counting it would permanently trip compaction after three
+		// interrupted requests even though the summarizer itself is healthy.
+		if ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			c.failures++
+			if c.failures >= maxAutoCompactFails {
+				c.tripped = true
+			}
 		}
 		return msgs, false
 	}

@@ -8,6 +8,7 @@ package agentcore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"iter"
 	"strings"
 	"syscall"
@@ -110,33 +111,6 @@ type Options struct {
 	// so it installs these hooks verbatim; nil keeps the SDK default.
 	WebFetchGuardValidateURL func(rawURL string) error
 	WebFetchGuardDialControl func(network, address string, c syscall.RawConn) error
-	// EnableWebSearch adds the network-facing web_search tool (permission-gated).
-	EnableWebSearch bool
-	// WebSearchBackend selects the search backend: "ddgs" (DuckDuckGo, no key),
-	// "brave-free" (Brave Search API), "tavily" (Tavily Search API), or
-	// "deepseek" (DeepSeek's server-side search). Empty defaults to "ddgs".
-	WebSearchBackend string
-	// BraveSearchAPIKey authenticates the "brave-free" backend. Required only when
-	// WebSearchBackend == "brave-free".
-	BraveSearchAPIKey string
-	// TavilySearchAPIKey authenticates the "tavily" backend. Required only when
-	// WebSearchBackend == "tavily".
-	TavilySearchAPIKey string
-	// DeepSeekSearch* configure the "deepseek" backend, which has no search API
-	// of its own: it spends one call on DeepSeek's Anthropic-format messages
-	// endpoint per search (the web_search_20250305 server tool). BaseURL must be
-	// the Anthropic-format root — DeepSeek's OpenAI-format endpoint rejects
-	// server tools. All three are required when WebSearchBackend == "deepseek".
-	DeepSeekSearchBaseURL string
-	DeepSeekSearchAPIKey  string
-	DeepSeekSearchModel   string
-	// WebSearchProxy, when set, routes web_search requests through this http(s)
-	// proxy URL — useful when the search endpoint is only reachable via a proxy.
-	WebSearchProxy string
-	// WebSearchCACert / WebSearchInsecureTLS mirror the WebFetch TLS options for
-	// web_search when it runs through a MITM/recording proxy (prefer the CA cert).
-	WebSearchCACert      string
-	WebSearchInsecureTLS bool
 	// Todos, when non-nil, adds the TodoWrite tool backed by this store, letting
 	// the host observe the agent's plan/progress via Todos.List().
 	Todos *tool.TodoStore
@@ -252,7 +226,10 @@ type Session struct {
 
 // NewSession builds a Session, applying defaults.
 func NewSession(opts Options) *Session {
-	tools := opts.Tools
+	// Copy before appending: the appended tools (plan/memory/skills/web/...) must
+	// never write into the caller's backing array, which may be shared by other
+	// sessions or by the tool registry that built opts.Tools.
+	tools := append([]tool.CoreTool(nil), opts.Tools...)
 	if tools == nil {
 		tools = tool.DefaultTools()
 	}
@@ -295,14 +272,6 @@ func NewSession(opts Options) *Session {
 			GuardValidateURL: opts.WebFetchGuardValidateURL,
 			GuardDialControl: opts.WebFetchGuardDialControl,
 		}))
-	}
-	if opts.EnableWebSearch {
-		// A misconfigured backend (unknown name, or brave-free without a key)
-		// drops the tool rather than failing the whole session — the rest of the
-		// agent stays usable and the missing tool surfaces the misconfig.
-		if ws, err := tool.NewWebSearch(tool.WebSearchConfig{Backend: opts.WebSearchBackend, BraveAPIKey: opts.BraveSearchAPIKey, TavilyAPIKey: opts.TavilySearchAPIKey, DeepSeekBaseURL: opts.DeepSeekSearchBaseURL, DeepSeekAPIKey: opts.DeepSeekSearchAPIKey, DeepSeekModel: opts.DeepSeekSearchModel, Proxy: opts.WebSearchProxy, CACert: opts.WebSearchCACert, InsecureTLS: opts.WebSearchInsecureTLS}); err == nil {
-			tools = append(tools, ws)
-		}
 	}
 	if opts.Todos != nil {
 		tools = append(tools, opts.Todos.Tool())
@@ -382,27 +351,72 @@ func (s *Session) Resume(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	msgs, usage := transcript.Messages(recs)
-	s.messages = cleanResumed(msgs)
+	// Drop dangling trailing assistant tool_calls together with THEIR usage.
+	// Using transcript.Messages on the full recs and then cleanResumed on only
+	// the messages left usage inflated by the dropped turns, which polluted
+	// TokenBudget decisions after a crash mid-tool.
+	msgs, usage := messagesAndUsageForResume(recs)
+
+	// The task Manager is bound to the session id that created it: NewManager
+	// keys its output directory and task ids by sessionID, and Cleanup removes
+	// exactly <base>/<sessionID>. Keeping it across a cross-id Resume would put
+	// new background tasks in the old session's directory and surface the old
+	// session's notifications as this one's. Build the replacement FIRST so a
+	// failure leaves the current session untouched, then tear down the old
+	// manager and commit the new identity together.
+	idChanged := s.sessionID != sessionID
+	var newTasks *tool.Manager
+	if idChanged && !tool.BackgroundTasksDisabled() && !s.opts.DisableBackgroundTasks {
+		newTasks, err = tool.NewManager(sessionID)
+		if err != nil {
+			return fmt.Errorf("agentcore: Resume: rebuild task manager for %q: %w", sessionID, err)
+		}
+	}
+	if idChanged {
+		if s.tasks != nil {
+			s.tasks.Cleanup()
+		}
+		s.tasks = newTasks // nil when background tasks are disabled
+	}
+	s.messages = msgs
 	s.usage = usage
 	s.sessionID = sessionID
 	s.writer = s.store.ResumeWriter(sessionID, transcript.LastUUID(recs))
 	return nil
 }
 
-// cleanResumed drops trailing assistant tool calls whose results were never
-// persisted — a crash mid-tool would otherwise leave a dangling tool_use that
-// the API rejects.
-func cleanResumed(msgs []llm.Message) []llm.Message {
-	for len(msgs) > 0 {
-		last := msgs[len(msgs)-1]
-		if last.Role == llm.RoleAssistant && len(last.ToolUses()) > 0 {
-			msgs = msgs[:len(msgs)-1]
+// messagesAndUsageForResume rebuilds the resumable message history AND its
+// cumulative usage from transcript records. Trailing assistant messages carrying
+// tool_use whose results were never persisted are dropped (a crash mid-tool would
+// otherwise leave a dangling tool_use the API rejects) — and crucially their
+// usage is dropped too, so s.usage stays consistent with s.messages.
+func messagesAndUsageForResume(recs []transcript.Record) ([]llm.Message, llm.Usage) {
+	// Trim the trailing run of assistant-with-tool_use records.
+	end := len(recs)
+	for end > 0 {
+		r := recs[end-1]
+		if r.Type == "boundary" || r.Message == nil {
+			break
+		}
+		m := *r.Message
+		if m.Role == llm.RoleAssistant && len(m.ToolUses()) > 0 {
+			end--
 			continue
 		}
 		break
 	}
-	return msgs
+	var msgs []llm.Message
+	var total llm.Usage
+	for _, r := range recs[:end] {
+		if r.Type == "boundary" || r.Message == nil {
+			continue
+		}
+		msgs = append(msgs, *r.Message)
+		if r.Usage != nil {
+			total.Add(*r.Usage)
+		}
+	}
+	return msgs, total
 }
 
 // buildSystemReminder assembles the <system-reminder> content. Today's date is
@@ -443,100 +457,162 @@ type hookFirer interface {
 	FireUserPromptSubmit(context.Context, string) string
 }
 
-// Prompt appends a user message and streams the agent loop to completion. The
-// final event is KindResult; Session state is updated when the consumer reaches
-// it (FR-07.3).
-func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Event, error] {
-	// Auto-inject memories relevant to this prompt (Phase 4).
-	if s.opts.Memory != nil && s.opts.Memory.AutoInject && s.opts.Memory.Store != nil {
-		max := s.opts.Memory.MaxInject
-		if max <= 0 {
-			max = 3
-		}
-		if mems := s.opts.Memory.Store.Relevant(input, max); len(mems) > 0 {
-			input = input + "\n\n" + memory.RenderForInjection(mems, time.Now())
-		}
-	}
+// yieldAbort emits the single aborted-stream result. messages is copied so a
+// caller that keeps mutating its slice cannot change the event after the fact.
+func yieldAbort(yield func(harness.Event, error) bool, messages []llm.Message, err error) {
+	yield(harness.Event{Kind: harness.KindResult, Terminal: &harness.Terminal{
+		Reason:   harness.ReasonAbortedStreaming,
+		Err:      err,
+		Messages: append([]llm.Message(nil), messages...),
+	}}, nil)
+}
 
-	// UserPromptSubmit hooks may inject additional context (FR-08.2).
-	if hf, ok := s.opts.Hooks.(hookFirer); ok {
-		if len(s.messages) == 0 {
-			hf.FireSessionStart(ctx)
-		}
-		if extra := hf.FireUserPromptSubmit(ctx, input); extra != "" {
-			input = input + "\n\n" + extra
-		}
-	}
-	// Surface any background-task completions that landed since the previous turn
-	// returned, before the new user message.
-	if s.tasks != nil {
-		if notes := s.tasks.DrainNotifications(); len(notes) > 0 {
-			var b strings.Builder
-			for i, n := range notes {
-				if i > 0 {
-					b.WriteString("\n")
-				}
-				b.WriteString(n.String())
-			}
-			nm := llm.UserText(b.String())
-			s.messages = append(s.messages, nm)
-			if s.writer != nil {
-				s.writer.RecordMessage(nm, llm.Usage{})
-			}
-		}
-	}
-	userMsg := llm.UserText(input)
-	s.messages = append(s.messages, userMsg)
-	if s.writer != nil {
-		s.writer.RecordMessage(userMsg, llm.Usage{})
-		ctx = transcript.WithSessionID(ctx, s.sessionID)
-	}
-	var reminderExtra string
-	if s.opts.SystemReminderFunc != nil {
-		reminderExtra = s.opts.SystemReminderFunc()
-	}
-	in := harness.QueryInput{
-		Provider:           s.opts.Provider,
-		System:             s.system(),
-		DynamicBoundary:    s.opts.DynamicBoundary,
-		Messages:           s.messages,
-		SystemReminder:     buildSystemReminder(reminderExtra),
-		Tools:              s.registry,
-		DeferredTools:      s.opts.DeferredTools,
-		MaxTokens:          s.opts.MaxTokens,
-		Temperature:        s.opts.Temperature,
-		MaxTurns:           s.opts.MaxTurns,
-		MaxDuration:        s.opts.MaxDuration,
-		Settlement:         s.opts.Settlement,
-		MaxConcurrency:     s.opts.MaxConcurrency,
-		WorkingDir:         s.opts.WorkingDir,
-		Todos:              s.opts.Todos,
-		ToolOutputDir:      s.opts.ToolOutputDir,
-		MaxToolOutputChars: s.opts.MaxToolOutputChars,
-		Tasks:              s.tasks,
-		BashEnv:            s.opts.BashEnv,
-		PermissionMode:     s.opts.PermissionMode,
-		Allowed:            s.opts.AllowedTools,
-		Disallowed:         s.opts.DisallowedTools,
-		CanUseTool:         s.opts.CanUseTool,
-		Hooks:              s.opts.Hooks,
-		Compactor:          s.compactor,
-		TokenBudget:        s.opts.TokenBudget,
-		EscalateMaxTokens:  s.opts.EscalateMaxTokens,
-		NonStreaming:       s.opts.NonStreaming,
-	}
-	if s.writer != nil {
-		in.Recorder = s.writer
-	}
-	if s.planCtrl != nil {
-		in.PermissionModeFunc = s.planCtrl.Mode
-	}
-	inner := harness.Query(ctx, in, s.opts.Deps)
+func abortedPrompt(messages []llm.Message, err error) iter.Seq2[harness.Event, error] {
 	return func(yield func(harness.Event, error) bool) {
+		yieldAbort(yield, messages, err)
+	}
+}
+
+// Prompt appends a user message and streams the agent loop to completion. The
+// final event is KindResult; Session state is committed when the consumer
+// reaches it (FR-07.3).
+//
+// All side effects live in the returned iterator's first execution, not in
+// Prompt itself. Calling Prompt without iterating fires no hooks, drains no task
+// notifications, and appends/records nothing. Breaking before KindResult rolls
+// the in-memory messages and usage back to the entry snapshot, so a consumer
+// that stops early never leaves an orphan user turn or a consumed notification
+// with no model reaction.
+func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Event, error] {
+	// A cancelled request must not fire hooks, drain task notifications, or
+	// append/record a user message. Those side effects used to happen eagerly
+	// here even when ctx was already cancelled, leaving an orphan user turn in
+	// the transcript and consumed notifications before the abort event.
+	if err := ctx.Err(); err != nil {
+		return abortedPrompt(s.messages, err)
+	}
+	return func(yield func(harness.Event, error) bool) {
+		// Re-check at iteration time: a ctx cancelled between Prompt() and the
+		// first yield must be just as inert as one cancelled before Prompt().
+		if err := ctx.Err(); err != nil {
+			yieldAbort(yield, s.messages, err)
+			return
+		}
+		entryMessages := append([]llm.Message(nil), s.messages...)
+		entryUsage := s.usage
+		committed := false
+		var transcriptSnap transcript.WriterSnapshot
+		hasSnap := false
+		if s.writer != nil {
+			transcriptSnap = s.writer.Snapshot()
+			hasSnap = true
+		}
+		if s.tasks != nil {
+			s.tasks.BeginDrainScope()
+		}
+		defer func() {
+			if !committed {
+				s.messages = entryMessages
+				s.usage = entryUsage
+				if hasSnap {
+					s.writer.Rollback(transcriptSnap)
+				}
+				if s.tasks != nil {
+					s.tasks.RollbackDrains()
+				}
+			}
+		}()
+
+		// Auto-inject memories relevant to this prompt (Phase 4).
+		if s.opts.Memory != nil && s.opts.Memory.AutoInject && s.opts.Memory.Store != nil {
+			max := s.opts.Memory.MaxInject
+			if max <= 0 {
+				max = 3
+			}
+			if mems := s.opts.Memory.Store.Relevant(input, max); len(mems) > 0 {
+				input = input + "\n\n" + memory.RenderForInjection(mems, time.Now())
+			}
+		}
+
+		// UserPromptSubmit hooks may inject additional context (FR-08.2).
+		if hf, ok := s.opts.Hooks.(hookFirer); ok {
+			if len(s.messages) == 0 {
+				hf.FireSessionStart(ctx)
+			}
+			if extra := hf.FireUserPromptSubmit(ctx, input); extra != "" {
+				input = input + "\n\n" + extra
+			}
+		}
+		// Surface any background-task completions that landed since the previous turn
+		// returned, before the new user message.
+		if s.tasks != nil {
+			if notes := s.tasks.DrainNotifications(); len(notes) > 0 {
+				var b strings.Builder
+				for i, n := range notes {
+					if i > 0 {
+						b.WriteString("\n")
+					}
+					b.WriteString(n.String())
+				}
+				nm := llm.UserText(b.String())
+				s.messages = append(s.messages, nm)
+				if s.writer != nil {
+					s.writer.RecordMessage(nm, llm.Usage{})
+				}
+			}
+		}
+		userMsg := llm.UserText(input)
+		s.messages = append(s.messages, userMsg)
+		if s.writer != nil {
+			s.writer.RecordMessage(userMsg, llm.Usage{})
+			ctx = transcript.WithSessionID(ctx, s.sessionID)
+		}
+		var reminderExtra string
+		if s.opts.SystemReminderFunc != nil {
+			reminderExtra = s.opts.SystemReminderFunc()
+		}
+		in := harness.QueryInput{
+			Provider:           s.opts.Provider,
+			System:             s.system(),
+			DynamicBoundary:    s.opts.DynamicBoundary,
+			Messages:           s.messages,
+			SystemReminder:     buildSystemReminder(reminderExtra),
+			Tools:              s.registry,
+			DeferredTools:      s.opts.DeferredTools,
+			MaxTokens:          s.opts.MaxTokens,
+			Temperature:        s.opts.Temperature,
+			MaxTurns:           s.opts.MaxTurns,
+			MaxDuration:        s.opts.MaxDuration,
+			Settlement:         s.opts.Settlement,
+			MaxConcurrency:     s.opts.MaxConcurrency,
+			WorkingDir:         s.opts.WorkingDir,
+			Todos:              s.opts.Todos,
+			ToolOutputDir:      s.opts.ToolOutputDir,
+			MaxToolOutputChars: s.opts.MaxToolOutputChars,
+			Tasks:              s.tasks,
+			BashEnv:            s.opts.BashEnv,
+			PermissionMode:     s.opts.PermissionMode,
+			Allowed:            s.opts.AllowedTools,
+			Disallowed:         s.opts.DisallowedTools,
+			CanUseTool:         s.opts.CanUseTool,
+			Hooks:              s.opts.Hooks,
+			Compactor:          s.compactor,
+			TokenBudget:        s.opts.TokenBudget,
+			EscalateMaxTokens:  s.opts.EscalateMaxTokens,
+			NonStreaming:       s.opts.NonStreaming,
+		}
+		if s.writer != nil {
+			in.Recorder = s.writer
+		}
+		if s.planCtrl != nil {
+			in.PermissionModeFunc = s.planCtrl.Mode
+		}
+		inner := harness.Query(ctx, in, s.opts.Deps)
 		for ev, err := range inner {
 			if ev.Kind == harness.KindResult && ev.Terminal != nil {
 				s.messages = ev.Terminal.Messages
 				s.usage = ev.Terminal.Usage
+				committed = true
 			}
 			if !yield(ev, err) {
 				return

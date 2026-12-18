@@ -8,8 +8,8 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/RainClv/rapier/pkg/db"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // CheckpointStore 由 host 注入（server 传 *db.DB）。
@@ -58,8 +58,8 @@ func (t *ToolSet) checkpointMark() actool.CoreTool {
 	return writeTool("checkpoint_mark",
 		"把串行链的一个原子步骤标记为完成/失败（幂等键 intent+step_key）。完成一步立刻登记，崩溃后续跑可跳过。",
 		obj(map[string]any{
-			"step_key": str("稳定幂等键（如 'upload-webshell'、'privesc-sudo'）"),
-			"state": str("done / failed / skipped，默认 done"),
+			"step_key":   str("稳定幂等键（如 'upload-webshell'、'privesc-sudo'）"),
+			"state":      str("done / failed / skipped，默认 done"),
 			"result_ref": str("结果摘要或工件引用（可选）"),
 		}, "step_key"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {

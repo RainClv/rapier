@@ -13,12 +13,11 @@ import (
 
 // c2_command_log 是 C2 命令执行的 append-only 哈希链账本。
 //
-// 与 audit_events（模型/工具/审批链）刻意分开：那条链按 correlation_id 组织、
-// 面向 agent 运行；这条按 beacon_id 组织、面向 C2 远程命令，记「谁在什么时候
-// 给哪个 beacon 下发了什么命令、命令跑成什么样、结果哈希是多少」。
+// 本链按 beacon_id 组织、面向 C2 远程命令，记「谁在什么时候给哪个 beacon
+// 下发了什么命令、命令跑成什么样、结果哈希是多少」。
 //
 // 纪律：
-//   - 只承诺「篡改与断链可发现」，不宣称绝对不可篡改（与 audit_events 同口径）；
+//   - 只承诺「篡改与断链可发现」，不宣称绝对不可篡改；
 //   - 审计写入失败不能中断 C2 主流程（调用方一律 best-effort，记日志即可）；
 //   - 哈希只纳入业务字段与前序哈希，不含 ts/id，保证读取侧重算确定。
 //
@@ -67,7 +66,7 @@ CREATE TABLE IF NOT EXISTS c2_command_log (
     event_hash     TEXT NOT NULL,
     signature      TEXT NOT NULL DEFAULT ''
 );
--- 旧库幂等补列：signature / command_sha256 晚于初版引入（与 audit_events 同口径）。
+-- 旧库幂等补列：signature / command_sha256 晚于初版引入。
 ALTER TABLE c2_command_log ADD COLUMN IF NOT EXISTS signature TEXT NOT NULL DEFAULT '';
 ALTER TABLE c2_command_log ADD COLUMN IF NOT EXISTS command_sha256 TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_c2_cmdlog_beacon ON c2_command_log(beacon_id, id);
@@ -141,7 +140,7 @@ func (d *DB) AppendC2CommandLog(e *C2CommandLogEvent) error {
 	}
 	e.PrevHash = prev
 	e.EventHash = c2CommandLogHash(e)
-	// 可选 HMAC 签名：与 audit_events 共用 audit_hmac_key（hex）。未配置时签名留空，
+	// 可选 HMAC 签名：与治理链共用 audit_hmac_key（hex）。未配置时签名留空，
 	// 存量行为完全不变；签名与哈希分开存，验签发现库权限下的删改。
 	if hmacHex, ok, _ := d.GetSetting("audit_hmac_key"); ok && hmacHex != "" {
 		if key, decErr := hex.DecodeString(hmacHex); decErr == nil && len(key) > 0 {
@@ -245,7 +244,7 @@ func (d *DB) VerifyC2CommandLogDetailed(beaconID string) (brokenAt, badSignature
 	if err != nil {
 		return 0, 0, false, err
 	}
-	// 可选 HMAC 验签：与 audit_events 共用 audit_hmac_key；未配置时不验。
+	// 可选 HMAC 验签：与治理链共用 audit_hmac_key；未配置时不验。
 	var key []byte
 	if hx, ok, _ := d.GetSetting("audit_hmac_key"); ok && hx != "" {
 		key, _ = hex.DecodeString(hx)

@@ -421,6 +421,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV10(); err != nil {
 		return fmt.Errorf("seed intercept rules v10: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV11(); err != nil {
+		return fmt.Errorf("seed intercept rules v11: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -1073,4 +1076,36 @@ func (d *DB) seedDefaultInterceptRulesV10() error {
 		return fmt.Errorf("fix destructive rule: %w", err)
 	}
 	return d.SetSetting("intercept_default_rules_v10", "done")
+}
+
+// seedDefaultInterceptRulesV11 修正两件「兜底形同虚设」的问题（一次性迁移）：
+//  1. 敏感写入路径规则（写系统配置/启动项/凭据路径）此前 match_target=tool_input
+//     作用在 Bash 整条命令上，纯路径字符串匹配会把「读 /etc/hosts、grep
+//     authorized_keys」误判成写配置——实测 7 天 4 条规则 deny 全是这类误报，
+//     而真正的破坏操作一条没拦到。这里把该规则限定到写文件工具（Write/Edit/
+//     MultiEdit）：这类工具的 tool_input 在规则层只取 file_path 字段，正则只
+//     作用在目标路径上，不再误伤读取动作。Bash 里的实际写系统配置交给 judge
+//     与确定性高危检测（governance.DeterministicRisk 已覆盖写 /etc 启动项）。
+//  2. llm_judge_fail_action 默认 allow = 模型超时/额度尽时放行，33% 的审批
+//     是「没判成也放行」。改为 deny：模型不可用时拒绝，符合兜底的安全语义。
+//     仅当当前值仍是 allow（默认值）时改，尊重用户显式设过 ask/deny 的选择。
+func (d *DB) seedDefaultInterceptRulesV11() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v11"); v == "done" {
+		return nil
+	}
+	// 1. 限定敏感写入路径规则的作用工具。
+	var ruleID int64
+	err := d.QueryRow(`SELECT id FROM intercept_rules WHERE name='[内置] 写系统配置/启动项路径' LIMIT 1`).Scan(&ruleID)
+	if err == nil && ruleID > 0 {
+		if serr := d.SetInterceptRuleTools(ruleID, []string{"Write", "Edit", "MultiEdit"}); serr != nil {
+			return fmt.Errorf("limit sensitive-write rule tools: %w", serr)
+		}
+	}
+	// 2. 失败策略 allow → deny（仅当仍是 allow）。
+	if cur, _, _ := d.GetSetting("llm_judge_fail_action"); cur == "allow" {
+		if serr := d.SetSetting("llm_judge_fail_action", "deny"); serr != nil {
+			return fmt.Errorf("harden judge fail_action: %w", serr)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v11", "done")
 }

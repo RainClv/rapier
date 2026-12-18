@@ -19,7 +19,6 @@ const PAGE_CATALOG: { name: string; url: string; keywords: string }[] = [
   { name: "资产", url: "/function/assets", keywords: "assets 资产" },
   { name: "漏洞", url: "/function/findings", keywords: "findings 漏洞" },
   { name: "流量", url: "/function/traffic", keywords: "traffic 流量" },
-  { name: "C2 控制", url: "/function/c2", keywords: "c2" },
   { name: "审批中心", url: "/system/approvals", keywords: "approvals 审批" },
   { name: "模型与 Agent", url: "/system/llm", keywords: "llm 模型 agent" },
   { name: "工具", url: "/system/tools", keywords: "tools 工具" },

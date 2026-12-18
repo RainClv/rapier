@@ -437,9 +437,9 @@ export default function AssetsPage() {
                       />
                     </TableHead>
                     <TableHead>企业</TableHead>
-                    <TableHead className="w-24 text-right">资产数</TableHead>
+                    <TableHead className="w-24 text-center">资产数</TableHead>
                     <TableHead>资产范围</TableHead>
-                    <TableHead className="w-36 text-right">操作</TableHead>
+                    <TableHead className="w-36 text-center">操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -458,7 +458,7 @@ export default function AssetsPage() {
                           <span className="font-medium">{c.name}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="text-right tabular-nums text-sm">{c.asset_count}</TableCell>
+                      <TableCell className="text-center tabular-nums text-sm">{c.asset_count}</TableCell>
                       <TableCell>
                         {c.scope?.length ? (
                           <div className="flex flex-wrap gap-1">
@@ -472,7 +472,7 @@ export default function AssetsPage() {
                           <span className="text-xs text-muted-foreground">未设置范围</span>
                         )}
                       </TableCell>
-                      <TableCell className="text-right">
+                      <TableCell className="text-center">
                         <div className="flex items-center justify-end gap-1.5">
                           <EditScopeDialog company={c} onSaved={refresh} />
                           <AppendScopeDialog company={c} onSaved={refresh} />

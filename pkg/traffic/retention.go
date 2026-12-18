@@ -20,20 +20,21 @@ import (
 // contentless_delete=1 的删除会留下 tombstone，光删不会让文件变小，所以删完
 // 触发一次 reclaim()（异步、有预算、失败只损失磁盘不损失正确性）。
 //
-// 一次只删一批，返回实际删除的行数；调用方循环到返回 0 为止。
-func (t *Traffic) PruneIndexBefore(cutoff time.Time, batch int) (int64, error) {
+// 一次只删一批，返回实际删除的行数与本批耗时；调用方循环到返回 0 为止。
+func (t *Traffic) PruneIndexBefore(cutoff time.Time, batch int) (int64, time.Duration, error) {
 	if batch <= 0 {
 		batch = 5000
 	}
+	start := time.Now()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	if !t.fts {
-		return 0, nil
+		return 0, time.Since(start), nil
 	}
 
 	tx, err := t.db.Begin()
 	if err != nil {
-		return 0, fmt.Errorf("回收全文索引: %w", err)
+		return 0, time.Since(start), fmt.Errorf("回收全文索引: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
@@ -46,19 +47,20 @@ DELETE FROM ex_fts
     ORDER BY ts
     LIMIT ?
  )`, cutoff.Unix(), batch)
+	elapsed := time.Since(start)
 	if err != nil {
-		return 0, fmt.Errorf("删除过期全文索引: %w", err)
+		return 0, elapsed, fmt.Errorf("删除过期全文索引: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return 0, nil
+		return 0, elapsed, nil
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("提交全文索引回收: %w", err)
+		return 0, time.Since(start), fmt.Errorf("提交全文索引回收: %w", err)
 	}
 	// 锁在这里已经放了；reclaim 自己起后台 pass，不会阻塞录制。
 	t.reclaim()
-	return n, nil
+	return n, time.Since(start), nil
 }
 
 // IndexedBefore 返回 cutoff 之前仍在全文索引里的条数。只给 sweeper 记日志用。

@@ -85,18 +85,18 @@ func (s *Server) autoPauseStalledTask(t *Task, idleSeconds int) {
 
 // healthSnapshot 是 /api/health 的响应：一眼看全局，不用现写脚本查库。
 type healthSnapshot struct {
-	Now            time.Time        `json:"now"`
-	Tasks          healthTasks      `json:"tasks"`
-	LLM            healthLLM        `json:"llm"`
-	RunEvents      map[string]int   `json:"run_events_24h"`
-	Instrumentation healthInstr     `json:"instrumentation"`
+	Now             time.Time      `json:"now"`
+	Tasks           healthTasks    `json:"tasks"`
+	LLM             healthLLM      `json:"llm"`
+	RunEvents       map[string]int `json:"run_events_24h"`
+	Instrumentation healthInstr    `json:"instrumentation"`
 }
 
 type healthTasks struct {
-	Running      int              `json:"running"`       // status=running 且未暂停（真正在跑）
-	Paused       int              `json:"paused"`        // status=running 但 paused=true
-	Stalled      int              `json:"stalled"`       // 空闲 >300s 仍 running
-	Zombie       int              `json:"zombie"`        // 空闲 >3600s 仍 running
+	Running      int              `json:"running"` // status=running 且未暂停（真正在跑）
+	Paused       int              `json:"paused"`  // status=running 但 paused=true
+	Stalled      int              `json:"stalled"` // 空闲 >300s 仍 running
+	Zombie       int              `json:"zombie"`  // 空闲 >3600s 仍 running
 	StalledList  []map[string]any `json:"stalled_list,omitempty"`
 	ActivityHour int              `json:"activity_last_hour"`
 }

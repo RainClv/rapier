@@ -135,15 +135,11 @@ func (s *Server) taskPostexWebshellDelete(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// postexMutate 是写端点的公共外壳：任务存在 + 能力开启检查，与 postexList 同口径。
+// postexMutate 是写端点的公共外壳：任务存在检查，与 postexList 同口径。
 func (s *Server) postexMutate(w http.ResponseWriter, r *http.Request, fn func(*Task) (any, error)) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
-		return
-	}
-	if !s.postexEnabled() {
-		writeErr(w, 403, "后渗透能力未启用")
 		return
 	}
 	out, err := fn(t)

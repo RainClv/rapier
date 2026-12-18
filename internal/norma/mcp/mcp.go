@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/RainClv/rapier/internal/norma/llm"
@@ -183,17 +184,43 @@ type remoteTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-// initialize performs the MCP handshake.
+// stdioProtocolVersions lists the supported protocol revisions, newest first.
+// The client offers the newest one and falls back to the older revision when
+// the server rejects it: servers built against the 2024-11-05 spec answer
+// "unsupported protocol version" instead of negotiating, while newer servers
+// (Playwright MCP, 2025-06-18) expect the newer revision for features the old
+// one does not carry.
+var stdioProtocolVersions = []string{"2025-06-18", "2024-11-05"}
+
+// initialize performs the MCP handshake, negotiating the protocol version.
 func (c *Client) initialize(ctx context.Context) error {
-	_, err := c.conn.call(ctx, "initialize", map[string]any{
-		"protocolVersion": "2024-11-05",
-		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "norma", "version": "0.2"},
-	})
-	if err != nil {
-		return err
+	var lastErr error
+	for _, version := range stdioProtocolVersions {
+		_, err := c.conn.call(ctx, "initialize", map[string]any{
+			"protocolVersion": version,
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "norma", "version": "0.2"},
+		})
+		if err == nil {
+			return c.conn.notify("notifications/initialized", map[string]any{})
+		}
+		lastErr = err
+		if !isProtocolVersionError(err) {
+			return err
+		}
 	}
-	return c.conn.notify("notifications/initialized", map[string]any{})
+	return lastErr
+}
+
+// isProtocolVersionError reports whether the server refused the offered
+// protocol revision. Only that case is worth retrying with an older one —
+// every other failure (spawn failure, malformed frame, closed pipe) repeats.
+func isProtocolVersionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "protocol version") || strings.Contains(msg, "protocolversion")
 }
 
 // Tools lists the server's tools and adapts them to CoreTools.

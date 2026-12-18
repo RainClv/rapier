@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"strings"
 
+	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/pkg/codeaudit"
 	"github.com/RainClv/rapier/pkg/db"
-	actool "github.com/RainClv/rapier/internal/norma/tool"
 )
 
 // CodeAuditConfigProvider 由 host 注入。agent 包只读配置，不依赖 server/settings。

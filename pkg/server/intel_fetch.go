@@ -30,10 +30,10 @@ const (
 
 type intelFetchResult struct {
 	OK        bool   `json:"ok"`
-	Check     bool   `json:"check,omitempty"`    // true=只检查不写入
-	Fetched   int    `json:"fetched"`            // 从 NVD 拉到的 CVE 数
-	Available int    `json:"available"`          // 其中本地尚无的条数（检查更新用）
-	Upserted  int    `json:"upserted"`           // 实际写入增量层的条数
+	Check     bool   `json:"check,omitempty"` // true=只检查不写入
+	Fetched   int    `json:"fetched"`         // 从 NVD 拉到的 CVE 数
+	Available int    `json:"available"`       // 其中本地尚无的条数（检查更新用）
+	Upserted  int    `json:"upserted"`        // 实际写入增量层的条数
 	Days      int    `json:"days"`
 	Source    string `json:"source"`
 	LastSync  string `json:"last_sync,omitempty"`
@@ -210,8 +210,8 @@ func fetchNVD(ctx context.Context, client *http.Client, start, end time.Time) ([
 
 func parseNVDCVE(raw json.RawMessage) (kb.IntelItem, bool) {
 	var c struct {
-		ID          string `json:"id"`
-		Published   string `json:"published"`
+		ID           string `json:"id"`
+		Published    string `json:"published"`
 		Descriptions []struct {
 			Lang  string `json:"lang"`
 			Value string `json:"value"`
@@ -284,8 +284,8 @@ func parseNVDCVE(raw json.RawMessage) (kb.IntelItem, bool) {
 }
 
 type cvssMetric struct {
-	BaseSeverity string     `json:"baseSeverity"`
-	CVSSData     cvssData   `json:"cvssData"`
+	BaseSeverity string   `json:"baseSeverity"`
+	CVSSData     cvssData `json:"cvssData"`
 }
 type cvssData struct {
 	BaseSeverity string  `json:"baseSeverity"`
@@ -341,8 +341,8 @@ func fetchOSVEnrich(ctx context.Context, client *http.Client, items []kb.IntelIt
 
 func parseOSVVuln(raw json.RawMessage) (string, []string, []string) {
 	var v struct {
-		ID      string   `json:"id"`
-		Aliases []string `json:"aliases"`
+		ID       string   `json:"id"`
+		Aliases  []string `json:"aliases"`
 		Affected []struct {
 			Package struct {
 				Name      string `json:"name"`

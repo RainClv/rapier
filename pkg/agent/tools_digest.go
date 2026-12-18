@@ -12,8 +12,8 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/RainClv/rapier/pkg/db"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // digestMemberEntry builds the compact per-member view expand_digest returns —

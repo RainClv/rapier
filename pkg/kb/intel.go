@@ -26,28 +26,28 @@ import (
 // IntelItem 是一条增量情报（一条 CVE 的完整记录）。
 // 字段刻意对齐 cve_corpus + 常用补充字段，best-effort，可只填一部分。
 type IntelItem struct {
-	CVE         string   `json:"cve"`
-	Summary     string   `json:"summary,omitempty"`
-	Severity    string   `json:"severity,omitempty"`
-	CVSSVector  string   `json:"cvss_vector,omitempty"`
-	CVSSScore   float64  `json:"cvss_score,omitempty"`
-	CWE         string   `json:"cwe,omitempty"`
-	AttackVector string  `json:"attack_vector,omitempty"`
-	Products    []string `json:"products,omitempty"`
-	Vendors     []string `json:"vendors,omitempty"`
-	References  []string `json:"references,omitempty"`
-	Published   string   `json:"published,omitempty"`   // 官方发布日期（原样透传）
-	Source      string   `json:"source,omitempty"`      // 来源标识：manual / nvd / osv / ...
-	UpdatedAt   string   `json:"updated_at,omitempty"`  // 本层写入/更新时间（自动维护）
+	CVE          string   `json:"cve"`
+	Summary      string   `json:"summary,omitempty"`
+	Severity     string   `json:"severity,omitempty"`
+	CVSSVector   string   `json:"cvss_vector,omitempty"`
+	CVSSScore    float64  `json:"cvss_score,omitempty"`
+	CWE          string   `json:"cwe,omitempty"`
+	AttackVector string   `json:"attack_vector,omitempty"`
+	Products     []string `json:"products,omitempty"`
+	Vendors      []string `json:"vendors,omitempty"`
+	References   []string `json:"references,omitempty"`
+	Published    string   `json:"published,omitempty"`  // 官方发布日期（原样透传）
+	Source       string   `json:"source,omitempty"`     // 来源标识：manual / nvd / osv / ...
+	UpdatedAt    string   `json:"updated_at,omitempty"` // 本层写入/更新时间（自动维护）
 }
 
 // IntelStats 汇报增量层规模。
 type IntelStats struct {
-	Enabled   bool   `json:"enabled"`
-	DBPath    string `json:"db_path,omitempty"`
-	Rows      int    `json:"rows"`
-	LastSync  string `json:"last_sync,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Enabled  bool   `json:"enabled"`
+	DBPath   string `json:"db_path,omitempty"`
+	Rows     int    `json:"rows"`
+	LastSync string `json:"last_sync,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 var (

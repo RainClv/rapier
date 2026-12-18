@@ -326,7 +326,7 @@ export const FindingsTable = React.memo(function FindingsTable({
                           <Badge
                             variant="outline"
                             className="border-amber-500/60 text-tone-amber"
-                            title="该漏洞还没有详细报告，请到报告页生成"
+                            title="该漏洞还没有详细报告，请在详情页的「报告」标签生成"
                           >
                             无报告
                           </Badge>
@@ -335,7 +335,7 @@ export const FindingsTable = React.memo(function FindingsTable({
                           <Badge
                             variant="outline"
                             className="border-amber-500/60 text-tone-amber"
-                            title="证据已变更，请到报告页重新生成"
+                            title="证据已变更，请在详情页的「报告」标签重新生成"
                           >
                             报告待更新
                           </Badge>

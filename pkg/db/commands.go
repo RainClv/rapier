@@ -96,6 +96,9 @@ func (d *DB) ListCommands(expID *int64, q string, page, size int) ([]CommandReco
 	if size <= 0 {
 		size = 50
 	}
+	if size > 500 {
+		size = 500 // 上限：调用方可传任意 size，避免一次拉全表进内存
+	}
 	if page < 0 {
 		page = 0
 	}
@@ -234,6 +237,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
 func (d *DB) ListLLMRecords(model, session, task string, page, size int) ([]LLMRecord, int, error) {
 	if size <= 0 {
 		size = 50
+	}
+	if size > 500 {
+		size = 500 // 上限：避免调用方传超大 size 一次拉全表
 	}
 	if page < 0 {
 		page = 0

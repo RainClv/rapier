@@ -38,59 +38,6 @@ func (s *Server) governanceEvents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// governanceRuleBaseline POST /api/governance/rules/baseline?scope=command|asset
-// 拍一条规则基线入链；GET 取最近基线；versions 取版本序列。
-func (s *Server) governanceRuleBaseline(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	scope := r.URL.Query().Get("scope")
-	if scope == "" {
-		scope = db.GovScopeCommand
-	}
-	switch r.Method {
-	case http.MethodGet:
-		ev, err := pg.LatestRuleBaseline(scope)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if ev == nil {
-			writeJSON(w, 200, map[string]any{"baseline": nil})
-			return
-		}
-		writeJSON(w, 200, map[string]any{"baseline": ev})
-	case http.MethodPost:
-		ev, err := pg.CaptureRuleBaseline(r.Context(), scope, ruleChangeActor(r))
-		if err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"baseline": ev})
-	default:
-		writeErr(w, 405, "method not allowed")
-	}
-}
-
-// governanceRuleVersions GET /api/governance/rules/versions?scope=command|asset
-func (s *Server) governanceRuleVersions(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	scope := r.URL.Query().Get("scope")
-	if scope == "" {
-		scope = db.GovScopeCommand
-	}
-	versions, err := pg.ListRuleVersions(scope)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"items": versions})
-}
-
 // governanceCausality GET /api/governance/causality/{id}
 // 从一条事件出发，正向展开所有 caused_by 指向它的下游事件（一层），
 // 并附上它本身——用于"这次配置变更导致了哪些决策"的因果追问。
@@ -163,13 +110,7 @@ func (s *Server) governanceVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	drift, err := pg.DetectConfigDrift()
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
 	writeJSON(w, 200, map[string]any{
 		"chain_ok": brokenAt == 0, "broken_at": brokenAt, "total": total,
-		"drift": drift, "drift_count": len(drift),
 	})
 }

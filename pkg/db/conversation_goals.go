@@ -10,25 +10,25 @@ import (
 // ConversationGoal 是"用户一句话大目标"在会话侧的持久状态机。
 // 执行真值仍在探索图/任务表；本表只保存会话侧视图、子任务计划与注入游标。
 type ConversationGoal struct {
-	ID            int64
-	ConversationID int64
-	GoalText      string
-	Status        string // active/planning/running/settled/abandoned/blocked
-	Plan          []GoalSubtask
-	Acceptance    string
-	BudgetUSD     float64
-	BudgetTokens  int64
+	ID                  int64
+	ConversationID      int64
+	GoalText            string
+	Status              string // active/planning/running/settled/abandoned/blocked
+	Plan                []GoalSubtask
+	Acceptance          string
+	BudgetUSD           float64
+	BudgetTokens        int64
 	LastInjectedEventID int64
-	RequirePlanConfirm bool
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	RequirePlanConfirm  bool
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 // GoalSubtask 是目标计划里的一项。TaskID 在 spawn_task 成功后回填（plan 写回）。
 // DependsOn 用 plan 内的下标（0-based）表示依赖的前置子任务。
 type GoalSubtask struct {
-	TaskID    int64    `json:"task_id,omitempty"`
-	Index     int      `json:"index"`
+	TaskID      int64  `json:"task_id,omitempty"`
+	Index       int    `json:"index"`
 	Description string `json:"description"`
 	Goal        string `json:"goal"`
 	DependsOn   []int  `json:"depends_on,omitempty"`

@@ -215,15 +215,22 @@ function TaskDetailInner() {
     [view, writeRoute],
   );
 
-  // 旧 ?tab= 深链只在首帧消费：转成新参数后清掉 tab。
+  // URL 与视图状态双向同步：旧 ?tab= 深链首帧转换成 view/sub 并清掉 tab；
+  // 其余情况由 URL 里的 view/sub 驱动 state。这样从详情/报告页返回时，即使
+  // 组件实例被复用（浏览器 back / bfcache），也会落到 URL 指定的主视图，
+  // 而不是停在返回前的旧 view（例如仍停在实时会话而非治理与报告）。
   React.useEffect(() => {
     const legacy = searchParams.get("tab");
-    if (!legacy) return;
-    const mapped = LEGACY_TAB_MAP[legacy];
-    if (!mapped) return;
-    setView(mapped.view);
-    setSub(mapped.sub ?? "");
-    writeRoute(mapped.view, mapped.sub ?? "");
+    if (legacy && LEGACY_TAB_MAP[legacy]) {
+      const mapped = LEGACY_TAB_MAP[legacy];
+      setView(mapped.view);
+      setSub(mapped.sub ?? "");
+      writeRoute(mapped.view, mapped.sub ?? "");
+      return;
+    }
+    const route = parseInitialRoute(new URLSearchParams(searchParams.toString()));
+    setView(route.view);
+    setSub(route.sub);
   }, [searchParams, writeRoute]);
 
   // 审批待办计数：visibility-aware 轮询，切回前台立即补一次。

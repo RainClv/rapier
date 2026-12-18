@@ -28,7 +28,6 @@ import {
   Loader2Icon,
   PaperclipIcon,
   PauseIcon,
-  PencilIcon,
   PinIcon,
   PinOffIcon,
   PlayIcon,
@@ -175,7 +174,7 @@ export function SortableTaskHead({
   label: string;
   activeField: TaskSortField;
   direction: SortDirection;
-  align?: "left" | "right";
+  align?: "left" | "center" | "right";
   className?: string;
   /** 列宽拖拽把手，塞在单元格右边缘（绝对定位，不参与排序按钮的点击）。 */
   resize?: React.ReactNode;
@@ -197,6 +196,7 @@ export function SortableTaskHead({
         className={cn(
           "group/sort inline-flex h-full w-full items-center gap-1 outline-none focus-visible:underline",
           align === "right" && "justify-end",
+          align === "center" && "justify-center",
         )}
         aria-label={actionLabel}
         onClick={() => onSort(field)}
@@ -402,7 +402,6 @@ export const TaskRow = React.memo(function TaskRow({
   visible,
   onDelete,
   onControl,
-  onRename,
   onTogglePinned,
   onArchive,
   selected,
@@ -413,7 +412,6 @@ export const TaskRow = React.memo(function TaskRow({
   visible: Record<TaskColumnKey, boolean>;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
-  onRename: (task: Task, name: string) => Promise<void>;
   onTogglePinned: (task: Task) => Promise<void>;
   onArchive: (task: Task) => Promise<void>;
   selected: boolean;
@@ -437,10 +435,10 @@ export const TaskRow = React.memo(function TaskRow({
       )}
       {/* 任务对象列：标题（name 优先，未命名回落描述首行）；ID 已独立成列，不再在标题下重复模式/workers。 */}
       {visible.task && (
-        <TableCell className="min-w-0">
+        <TableCell className="min-w-0 text-left">
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium">
-              <TaskNameEditor task={task} onRename={onRename} />
+              <TaskName task={task} />
               {taskIsPinned(task) && <PinIcon className="text-primary size-4 shrink-0" aria-label="已置顶" />}
             </div>
             {task.name?.trim() && task.description?.trim() && task.description.trim() !== task.name.trim() ? (
@@ -459,7 +457,7 @@ export const TaskRow = React.memo(function TaskRow({
       )}
       {/* 目标列：默认两行折叠；点「全文 N 字」弹出完整内容。列宽可拖，长文本不会撑高整行。 */}
       {visible.goal && (
-        <TableCell className="text-muted-foreground min-w-0 align-middle">
+        <TableCell className="text-muted-foreground min-w-0 text-left align-middle">
           <GoalCell goal={task.goal} />
         </TableCell>
       )}
@@ -520,8 +518,8 @@ export const TaskRow = React.memo(function TaskRow({
         </TableCell>
       )}
       {visible.updated && (
-        <TableCell className="text-muted-foreground text-right text-[13px] whitespace-nowrap tabular-nums">
-          <div className="flex flex-col items-end gap-0.5">
+        <TableCell className="text-muted-foreground text-left text-[13px] whitespace-nowrap tabular-nums">
+          <div className="flex flex-col items-start gap-0.5">
             <span>{fmtDateTime(task.last_activity_unix ?? task.created_unix)}</span>
             {task.status === "running" ? (
               <span className="text-tone-green text-[12px] font-medium">{fmtDuration(taskDuration(task, nowSec))}</span>
@@ -552,94 +550,15 @@ export const TaskRow = React.memo(function TaskRow({
   );
 });
 
-function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task, name: string) => Promise<void> }) {
-  const [editing, setEditing] = React.useState(false);
-  const [name, setName] = React.useState(task.name ?? "");
-  const [saving, setSaving] = React.useState(false);
-  const inputRef = React.useRef<HTMLInputElement>(null);
-  const cancelOnBlurRef = React.useRef(false);
-
-  React.useEffect(() => {
-    if (!editing) setName(task.name ?? "");
-  }, [editing, task.name]);
-
-  async function finishEditing() {
-    const cancelledByEscape = cancelOnBlurRef.current;
-    cancelOnBlurRef.current = false;
-
-    const next = name.trim();
-    if (cancelledByEscape || !next || next === task.name?.trim()) {
-      setName(task.name ?? "");
-      setEditing(false);
-      return;
-    }
-
-    setSaving(true);
-    try {
-      await onRename(task, next);
-      setEditing(false);
-    } catch {
-      requestAnimationFrame(() => inputRef.current?.focus());
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  if (editing) {
-    return (
-      <div className="flex min-w-0 items-center gap-1">
-        <Input
-          ref={inputRef}
-          value={name}
-          maxLength={200}
-          autoFocus
-          disabled={saving}
-          aria-label={`任务 #${task.id} 名称`}
-          placeholder={taskDisplayTitle(task)}
-          className="h-7 max-w-48 min-w-28 px-2 font-medium"
-          onFocus={(event) => event.currentTarget.select()}
-          onChange={(event) => setName(event.target.value)}
-          onBlur={() => void finishEditing()}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              event.currentTarget.blur();
-            } else if (event.key === "Escape") {
-              event.preventDefault();
-              cancelOnBlurRef.current = true;
-              event.currentTarget.blur();
-            }
-          }}
-        />
-        {saving && <Spinner className="shrink-0" />}
-      </div>
-    );
-  }
-
+function TaskName({ task }: { task: Task }) {
   return (
-    <div className="flex min-w-0 items-center gap-1">
-      <Link
-        href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
-        className="focus-visible:ring-ring min-w-0 truncate rounded-sm hover:underline focus-visible:ring-2 focus-visible:outline-none"
-        title={taskDisplayTitle(task)}
-      >
-        {taskDisplayTitle(task)}
-      </Link>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        className="shrink-0 opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
-        aria-label={`重命名任务 #${task.id}`}
-        title="重命名"
-        onClick={() => {
-          setName(task.name ?? "");
-          setEditing(true);
-        }}
-      >
-        <PencilIcon />
-      </Button>
-    </div>
+    <Link
+      href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
+      className="focus-visible:ring-ring min-w-0 truncate rounded-sm hover:underline focus-visible:ring-2 focus-visible:outline-none"
+      title={taskDisplayTitle(task)}
+    >
+      {taskDisplayTitle(task)}
+    </Link>
   );
 }
 
@@ -1189,7 +1108,7 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                 <TableHead>压缩大小</TableHead>
                 <TableHead>数据量</TableHead>
                 <TableHead className="min-w-44">处理状态</TableHead>
-                <TableHead className="text-right">操作</TableHead>
+                <TableHead className="text-center">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1261,7 +1180,7 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                         </span>
                       </div>
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-center">
                       <div className="flex justify-end gap-0.5">
                         {ARCHIVE_FAILED_STATES.has(archive.state) && (
                           <Button

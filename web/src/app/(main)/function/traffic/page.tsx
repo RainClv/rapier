@@ -818,7 +818,7 @@ export default function TrafficPage() {
                         {e.content_type}
                       </span>
                     </TableCell>
-                    <TableCell className="text-right text-xs tabular-nums">{fmtBytes(e.resp_len)}</TableCell>
+                    <TableCell className="text-center text-xs tabular-nums">{fmtBytes(e.resp_len)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

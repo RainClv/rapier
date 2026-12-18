@@ -86,6 +86,14 @@ func execKnownTool(name string) bool {
 	return execBuiltinTools[name] || execSDKReadWrite[name]
 }
 
+// highRiskTool 判定工具是否属于高风险工具面：shell / 利用类、MCP / Skill /
+// 自定义（不在受控目录里）都计入。自治档位与兜底裁判共用这一个口径，
+// 保证两道闸对同一工具得出一致结论。
+func highRiskTool(name string) bool {
+	return execShellTools[name] || execExploitTools[name] ||
+		strings.HasPrefix(name, "mcp__") || !execKnownTool(name)
+}
+
 // execModeAllows 判定档位是否放行某工具。返回的 reason 可直接回给模型。
 func execModeAllows(mode db.ExecMode, name string) (bool, string) {
 	mode = db.NormalizeExecMode(string(mode))

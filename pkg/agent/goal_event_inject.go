@@ -52,7 +52,7 @@ func AppendInjectedEvent(store *transcript.Store, sessionID, eventID, text strin
 		return fmt.Errorf("goal-inject: load transcript: %w", err)
 	}
 	w := store.ResumeWriter(sessionID, transcript.LastUUID(recs))
-	w.RecordMessage(llm.UserText(injectedEventPrefix + "#" + eventID + "\n" + text), llm.Usage{})
+	w.RecordMessage(llm.UserText(injectedEventPrefix+"#"+eventID+"\n"+text), llm.Usage{})
 	if err := w.Err(); err != nil {
 		return fmt.Errorf("goal-inject: append transcript: %w", err)
 	}

@@ -51,4 +51,3 @@ func (s *Server) injectIssueTemplate(pg *db.DB, f *db.DBFinding, in *report.Temp
 		in.TemplateRemediation = tmpl.Remediation
 	}
 }
-

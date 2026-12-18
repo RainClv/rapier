@@ -350,8 +350,8 @@ func (d *DB) SetPostexFootholdCleanup(id int64, state string) error {
 	return err
 }
 
-// OrphanPendingPostexFootholds Kill Switch 用：把待清理立足点标为 orphaned，
-// 出清单人工处置，不自动去目标机执行清理。
+// OrphanPendingPostexFootholds 把待清理立足点标为 orphaned，出清单人工处置，
+// 不自动去目标机执行清理。
 func (d *DB) OrphanPendingPostexFootholds(taskID int64) (int64, error) {
 	res, err := d.Exec(`UPDATE postex_footholds SET cleanup_state='orphaned'
 WHERE task_id=$1 AND cleanup_state='pending'`, taskID)

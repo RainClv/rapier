@@ -286,3 +286,18 @@ func joinSystem(segs []string) string {
 	}
 	return strings.Join(parts, "\n\n")
 }
+
+// effectiveEffort resolves the reasoning effort for one request: a non-empty
+// per-request override wins over the provider config; the literal "off"
+// suppresses the field entirely so a call can opt out of a profile configured
+// with a high default. Returns "" when nothing should be sent.
+func effectiveEffort(cfgEffort, reqEffort string) string {
+	switch strings.ToLower(strings.TrimSpace(reqEffort)) {
+	case "":
+		return strings.TrimSpace(cfgEffort)
+	case "off", "none", "disabled":
+		return ""
+	default:
+		return strings.TrimSpace(reqEffort)
+	}
+}

@@ -2,28 +2,39 @@
 
 import * as React from "react";
 
-import { ArrowDownIcon, ChevronDownIcon, CopyIcon, PauseIcon, PlayIcon } from "lucide-react";
+import { ChevronDownIcon, CopyIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PageHeader } from "@/components/shell/page-header";
 import { PageShell } from "@/components/shell/page-shell";
+import { TablePagination } from "@/components/table-pagination";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { sseUrl } from "@/lib/api";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SortableHead } from "@/components/ui/sortable-head";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { http, sseUrl } from "@/lib/api";
+import type { SortDirection } from "@/lib/sort-preference";
 import type { LogLine } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const levelTone: Record<LogLine["level"], string> = {
+type Level = LogLine["level"];
+type LevelFilter = "all" | Level;
+type RangeKey = "24h" | "7d" | "30d";
+type LogSortField = "ts";
+type PendingAction = "clear" | "delete" | null;
+
+const RANGE_HOURS: Record<RangeKey, number> = { "24h": 24, "7d": 24 * 7, "30d": 24 * 30 };
+
+const levelTone: Record<Level, string> = {
   info: "text-foreground/80",
   warn: "text-tone-amber",
   error: "text-tone-red",
 };
-const levelDot: Record<LogLine["level"], string> = {
-  info: "bg-muted-foreground/40",
-  warn: "bg-amber-500",
-  error: "bg-red-500",
-};
-const levelLabel: Record<LogLine["level"], string> = {
+
+const levelLabel: Record<Level, string> = {
   info: "信息",
   warn: "警告",
   error: "错误",
@@ -31,156 +42,85 @@ const levelLabel: Record<LogLine["level"], string> = {
 
 function fmtTime(ts: string) {
   const d = new Date(ts);
-  if (isNaN(d.getTime())) return "";
+  if (Number.isNaN(d.getTime())) return "";
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-type LogRowProps = {
-  line: LogLine;
-  open: boolean;
-  onToggle: (seq: number) => void;
-  onFilterTag: (tag: string) => void;
-  onCopy: (line: LogLine) => void;
-};
+function minDbIdOf(items: LogLine[]): number {
+  let min = 0;
+  for (const line of items) {
+    if (line.db_id && line.db_id > 0 && (min === 0 || line.db_id < min)) min = line.db_id;
+  }
+  return min;
+}
 
-// 单行独立 memo：日志流持续追加时，只要 line 引用与展开态不变就跳过重渲染。
-// 之前每来一帧 SSE 都要重算整张表(每行都跑 cn()/tailwind-merge + 时间格式化)，
-// 展开事件排在这些重渲染后面，所以点起来像卡住。
-const LogRow = React.memo(function LogRow({ line, open, onToggle, onFilterTag, onCopy }: LogRowProps) {
-  const { level, tag, text, seq } = line;
-  const body = tag && text.startsWith("[" + tag + "]") ? text.slice(tag.length + 2).trimStart() : text;
-  return (
-    <div className="border-border/40 flex flex-col border-b last:border-0">
-      {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: 单击整行是展开增强，行内含 tag/箭头两个嵌套按钮，无法提升为可聚焦控件；键盘可访问的主操作由箭头按钮承担。 */}
-      <div
-        className="flex cursor-pointer items-start gap-2 px-1 py-0.5 hover:bg-muted/40"
-        title="单击展开 / 收起详情"
-        onClick={() => {
-          // 拖选日志文本时浏览器仍会派发 click，选中态下不误触展开。
-          if (window.getSelection()?.toString()) return;
-          onToggle(seq);
-        }}
-      >
-        <span className={`mt-1.5 size-1.5 shrink-0 rounded-full ${levelDot[level]}`} />
-        <span className="shrink-0 tabular-nums text-muted-foreground">{fmtTime(line.ts)}</span>
-        {tag && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onFilterTag(tag);
-            }}
-            title="按此 tag 过滤"
-            className="shrink-0 rounded bg-muted px-1 text-[12px] text-foreground/70 hover:bg-primary/10 hover:text-primary"
-          >
-            {tag}
-          </button>
-        )}
-        <span className={`min-w-0 flex-1 whitespace-pre-wrap break-words ${levelTone[level]}`}>{body}</span>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggle(seq);
-          }}
-          aria-label={open ? "收起详情" : "展开详情"}
-          aria-expanded={open}
-          className="text-muted-foreground hover:text-foreground shrink-0 rounded p-0.5"
-        >
-          <ChevronDownIcon className={cn("size-3.5 transition-transform", open && "rotate-180")} />
-        </button>
-      </div>
-      {open && (
-        <div className="border-border/60 bg-muted/30 mx-4 mb-1.5 rounded-md border p-2.5">
-          <div className="text-muted-foreground mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
-            <span>{fmtTime(line.ts)}</span>
-            <span className={levelTone[level]}>{levelLabel[level]}</span>
-            {tag && <span>#{tag}</span>}
-            <span>#seq {seq}</span>
-            {line.db_id !== undefined && <span>#db {line.db_id}</span>}
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              className="ml-auto"
-              onClick={() => onCopy(line)}
-              aria-label="复制正文"
-              title="复制正文"
-            >
-              <CopyIcon />
-            </Button>
-          </div>
-          <pre className="text-foreground/85 m-0 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed">
-            {text}
-          </pre>
-        </div>
-      )}
-    </div>
-  );
-});
+function displayText(line: LogLine): string {
+  const prefix = line.tag ? `[${line.tag}]` : "";
+  return prefix && line.text.startsWith(prefix) ? line.text.slice(prefix.length).trimStart() : line.text;
+}
 
 export default function LogsPage() {
   const [lines, setLines] = React.useState<LogLine[]>([]);
   const [q, setQ] = React.useState("");
-  const [level, setLevel] = React.useState<"all" | LogLine["level"]>("all");
-  const [loadingHistory, setLoadingHistory] = React.useState(false);
-  const [hasMore, setHasMore] = React.useState(false);
-  // 版式层：连接状态收进工具栏圆点；滚动跟随交给面板右下角的「回到最新」。
-  const [connected, setConnected] = React.useState(false);
+  const [level, setLevel] = React.useState<LevelFilter>("all");
+  const [range, setRange] = React.useState<RangeKey>("7d");
+  const [page, setPage] = React.useState(1);
+  const [pageSize, setPageSize] = React.useState(20);
+  const [sortField, setSortField] = React.useState<LogSortField>("ts");
+  const [sortDirection, setSortDirection] = React.useState<SortDirection>("desc");
+  const [selected, setSelected] = React.useState<Set<number>>(() => new Set());
   const [expanded, setExpanded] = React.useState<number | null>(null);
-  // 暂停缓冲：onmessage 继续入 buf，但不 flush；恢复时一次性 flush。
-  const [paused, setPaused] = React.useState(false);
-  const pausedRef = React.useRef(false);
-  const flushRef = React.useRef<() => void>(() => {});
-  const [pausedBuffered, setPausedBuffered] = React.useState(0);
-  // 贴底跟随：离开底部就不再抢滚动，积压条数显示在浮动按钮上。
-  const [atBottom, setAtBottom] = React.useState(true);
-  const atBottomRef = React.useRef(true);
-  const maxSeqRef = React.useRef(0);
-  const awayMaxSeqRef = React.useRef(0);
-  const bottom = React.useRef<HTMLDivElement>(null);
-  maxSeqRef.current = lines.length ? lines[lines.length - 1].seq : 0;
+  const [connected, setConnected] = React.useState(false);
+  const [loadingHistory, setLoadingHistory] = React.useState(false);
+  const [pendingAction, setPendingAction] = React.useState<PendingAction>(null);
+  const [busy, setBusy] = React.useState(false);
 
-  // Minimum db_id seen — used as the cursor for loading older history.
-  const minDbId = React.useMemo(() => {
-    let min = 0;
-    for (const l of lines) {
-      if (l.db_id && (min === 0 || l.db_id < min)) min = l.db_id;
-    }
-    return min;
-  }, [lines]);
+  const dbIdCursorRef = React.useRef(0);
+  // SSE 去重用持久 Set：每批只查新增的 batch，不再为每条日志重建全量 prev 的 Set。
+  const seenSeqRef = React.useRef<Set<number>>(new Set());
 
-  // Live tail via SSE. on connect, replays whatever is in the ring (includes
-  // DB-restored history from the last 100 rows written before restart).
   React.useEffect(() => {
     const es = new EventSource(sseUrl("/api/logs/stream?since=0"));
     es.onopen = () => setConnected(true);
     es.onerror = () => setConnected(false);
 
-    // 攒批：高频日志合并成一次 setState(150ms 一帧)，避免每条日志都重渲染整张列表。
     const buf: LogLine[] = [];
     let timer: ReturnType<typeof setTimeout> | null = null;
     const flush = () => {
       timer = null;
-      if (!buf.length || pausedRef.current) return; // 暂停期间不入列表，事件留在 buf 里
+      if (!buf.length) return;
       const batch = buf.splice(0, buf.length);
       setLines((prev) => {
-        const seen = new Set(prev.map((x) => x.seq));
-        const fresh = batch.filter((x) => !seen.has(x.seq));
+        const fresh: LogLine[] = [];
+        for (const line of batch) {
+          if (seenSeqRef.current.has(line.seq)) continue;
+          seenSeqRef.current.add(line.seq);
+          fresh.push(line);
+        }
         if (!fresh.length) return prev;
-        return prev.concat(fresh).slice(-3000);
+        const next = prev.concat(fresh).slice(-3000);
+        // 被 slice 淘汰的 seq 从去重 Set 移除，避免长期运行后 Set 无限增长。
+        if (next.length < prev.length + fresh.length) {
+          const live = new Set(next.map((x) => x.seq));
+          for (const seq of seenSeqRef.current) {
+            if (!live.has(seq)) seenSeqRef.current.delete(seq);
+          }
+        }
+        const cursor = minDbIdOf(next);
+        if (cursor > 0 && (dbIdCursorRef.current === 0 || cursor < dbIdCursorRef.current)) {
+          dbIdCursorRef.current = cursor;
+        }
+        return next;
       });
     };
     const schedule = () => {
-      if (timer === null && !pausedRef.current) timer = setTimeout(flush, 150);
+      if (timer === null) timer = setTimeout(flush, 150);
     };
-    flushRef.current = flush;
-    es.onmessage = (e) => {
+    es.onmessage = (event) => {
       try {
-        buf.push(JSON.parse(e.data) as LogLine);
-        if (pausedRef.current) {
-          setPausedBuffered(buf.length); // 显示暂停期间累积的条数
-        } else schedule();
+        buf.push(JSON.parse(event.data) as LogLine);
+        schedule();
       } catch {
         /* ignore malformed frame */
       }
@@ -191,47 +131,27 @@ export default function LogsPage() {
     };
   }, []);
 
-  const togglePause = React.useCallback(() => {
-    setPaused((prev) => {
-      const next = !prev;
-      pausedRef.current = next;
-      if (!next) {
-        setPausedBuffered(0);
-        flushRef.current(); // 恢复：立刻把暂停期间累积的事件刷进列表
-      }
-      return next;
-    });
-  }, []);
-
-  // Mark "has more" once we have any db_id in view.
-  React.useEffect(() => {
-    if (minDbId > 1) setHasMore(true);
-  }, [minDbId]);
-
-  // 回到最新：恢复贴底跟随，同时清掉积压计数。
-  const jumpToLatest = React.useCallback(() => {
-    atBottomRef.current = true;
-    setAtBottom(true);
-    bottom.current?.scrollIntoView({ block: "end" });
-  }, []);
-
-  async function loadOlderHistory() {
-    if (loadingHistory) return;
+  const loadOlderHistory = React.useCallback(async (): Promise<boolean> => {
     setLoadingHistory(true);
     try {
-      const params = minDbId > 0 ? `?before=${minDbId}&limit=200` : `?limit=200`;
+      const before = dbIdCursorRef.current;
+      const params = before > 0 ? `?before=${before}&limit=200` : `?limit=200`;
       const res = await fetch(`/api/logs/history${params}`);
-      if (!res.ok) return;
-      const data = (await res.json()) as { items: LogLine[]; has_more: boolean };
-      if (data.items?.length) {
-        // Assign synthetic seq numbers below current minimum to keep dedup working.
+      if (!res.ok) return false;
+      const data = (await res.json()) as { items?: LogLine[] | null; has_more?: boolean };
+      const items = data.items ?? [];
+      if (items.length) {
+        let nextCursor = before;
+        for (const item of items) {
+          if (item.db_id && item.db_id > 0 && (nextCursor === 0 || item.db_id < nextCursor)) {
+            nextCursor = item.db_id;
+          }
+        }
+        if (nextCursor > 0) dbIdCursorRef.current = nextCursor;
         setLines((prev) => {
           const minSeq = prev.reduce((m, l) => Math.min(m, l.seq ?? 0), 0);
-          const older = data.items.map((l, i) => ({
-            ...l,
-            seq: minSeq - data.items.length + i,
-          }));
-          // Prepend, dedup by db_id, cap at 5000.
+          const older = items.map((l, i) => ({ ...l, seq: minSeq - items.length + i }));
+          for (const l of older) seenSeqRef.current.add(l.seq);
           const merged = [...older, ...prev];
           const seen = new Set<number>();
           const deduped = merged.filter((l) => {
@@ -243,57 +163,190 @@ export default function LogsPage() {
           return deduped.slice(-5000);
         });
       }
-      setHasMore(data.has_more ?? false);
+      return data.has_more === true;
     } finally {
       setLoadingHistory(false);
     }
-  }
+  }, []);
 
-  const filtered = React.useMemo(() => {
-    const needle = q.trim().toLowerCase();
-    return lines.filter(
-      (l) =>
-        (level === "all" || l.level === level) &&
-        (!needle || l.text.toLowerCase().includes(needle) || l.tag.toLowerCase().includes(needle)),
-    );
-  }, [lines, q, level]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: filtered 变化后要重新贴底，effect 体内有意不读它
   React.useEffect(() => {
-    if (atBottomRef.current) bottom.current?.scrollIntoView();
-  }, [filtered]);
+    let cancelled = false;
+    void (async () => {
+      for (let i = 0; i < 5; i++) {
+        if (cancelled) return;
+        const more = await loadOlderHistory();
+        if (cancelled) return;
+        if (!more) break;
+      }
+    })().catch(() => {
+      // 初始历史拉取失败时保留 SSE 实时数据，不做额外处理。
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadOlderHistory]);
+
+  React.useEffect(() => {
+    setSelected((prev) => {
+      if (prev.size === 0) return prev;
+      const live = new Set(lines.map((l) => l.seq));
+      let changed = false;
+      const next = new Set<number>();
+      for (const seq of prev) {
+        if (live.has(seq)) next.add(seq);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [lines]);
 
   const counts = React.useMemo(() => {
-    let warn = 0,
-      error = 0;
-    for (const l of lines) {
-      if (l.level === "warn") warn++;
-      else if (l.level === "error") error++;
+    let warn = 0;
+    let error = 0;
+    for (const line of lines) {
+      if (line.level === "warn") warn++;
+      else if (line.level === "error") error++;
     }
     return { warn, error, total: lines.length };
   }, [lines]);
 
-  // 离开底部后积压了多少条：按离开时的最大 seq 算，过滤不影响计数。
-  const freshCount = React.useMemo(() => {
-    if (atBottom) return 0;
-    let n = 0;
-    for (const l of lines) if (l.seq > awayMaxSeqRef.current) n++;
-    return n;
-  }, [lines, atBottom]);
+  const filtered = React.useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const cutoff = Date.now() - RANGE_HOURS[range] * 3600_000;
+    // 每条日志只解析一次时间戳，过滤与排序复用，避免 O(n) 次重复 new Date。
+    const rows: { line: LogLine; ts: number }[] = [];
+    for (const line of lines) {
+      if (level !== "all" && line.level !== level) continue;
+      if (needle && !line.text.toLowerCase().includes(needle) && !line.tag.toLowerCase().includes(needle)) continue;
+      const ts = new Date(line.ts).getTime();
+      if (!Number.isFinite(ts) || ts < cutoff) continue;
+      rows.push({ line, ts });
+    }
+    rows.sort((a, b) => (sortDirection === "asc" ? a.ts - b.ts : b.ts - a.ts));
+    return rows.map((r) => r.line);
+  }, [lines, q, level, range, sortDirection]);
 
-  // 行组件靠这几个稳定引用来命中 memo，单击时只有涉及的行重渲染。
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const pageRows = React.useMemo(
+    () => filtered.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filtered, safePage, pageSize],
+  );
+
+  const allPageSelected = pageRows.length > 0 && pageRows.every((line) => selected.has(line.seq));
+  const somePageSelected = pageRows.some((line) => selected.has(line.seq));
+
+  const selectAllOnPage = React.useCallback(
+    (checked: boolean) => {
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const line of pageRows) {
+          if (checked) next.add(line.seq);
+          else next.delete(line.seq);
+        }
+        return next;
+      });
+    },
+    [pageRows],
+  );
+
   const toggleRow = React.useCallback((seq: number) => {
     setExpanded((prev) => (prev === seq ? null : seq));
   }, []);
 
-  const copyLine = React.useCallback(async (l: LogLine) => {
+  const toggleOne = React.useCallback((seq: number, checked: boolean) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(seq);
+      else next.delete(seq);
+      return next;
+    });
+  }, []);
+
+  const handleSort = React.useCallback((field: LogSortField) => {
+    setSortField(field);
+    setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+  }, []);
+
+  const copyLine = React.useCallback(async (line: LogLine) => {
     try {
-      await navigator.clipboard.writeText(l.text);
+      await navigator.clipboard.writeText(line.text);
       toast.success("已复制日志正文");
-    } catch {
-      toast.error("复制失败，请手动选择文本");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "复制失败，请手动选择文本");
     }
   }, []);
+
+  const dbIds = React.useMemo(() => {
+    if (selected.size === 0) return [];
+    const seqToDbId = new Map<number, number>();
+    for (const line of lines) {
+      if (line.db_id && line.db_id > 0) seqToDbId.set(line.seq, line.db_id);
+    }
+    const ids: number[] = [];
+    const dedup = new Set<number>();
+    for (const seq of selected) {
+      const dbId = seqToDbId.get(seq);
+      if (dbId !== undefined && !dedup.has(dbId)) {
+        dedup.add(dbId);
+        ids.push(dbId);
+      }
+    }
+    return ids;
+  }, [selected, lines]);
+
+  const deleteSelected = React.useCallback(async () => {
+    if (dbIds.length === 0) {
+      toast.error("所选日志没有可删除的数据库记录");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await http<{ deleted: number }>("/logs/delete", {
+        method: "POST",
+        body: JSON.stringify({ db_ids: dbIds }),
+      });
+      const gone = new Set(dbIds);
+      // 先按当前 lines 算出被删的 seq，在 updater 外同步去重 Set，避免副作用进 updater。
+      for (const l of lines) {
+        if (l.db_id !== undefined && gone.has(l.db_id)) seenSeqRef.current.delete(l.seq);
+      }
+      setLines((prev) => prev.filter((l) => !(l.db_id !== undefined && gone.has(l.db_id))));
+      setSelected(new Set());
+      setExpanded(null);
+      toast.success(`已删除 ${res.deleted} 条日志`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "批量删除失败");
+    } finally {
+      setBusy(false);
+    }
+  }, [dbIds, lines]);
+
+  const clearAll = React.useCallback(async () => {
+    setBusy(true);
+    try {
+      const res = await http<{ cleared: number }>("/logs/clear", { method: "POST" });
+      setLines([]);
+      seenSeqRef.current.clear();
+      dbIdCursorRef.current = 0;
+      setSelected(new Set());
+      setExpanded(null);
+      toast.success(`已清空 ${res.cleared} 条日志`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "清空失败");
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const refresh = React.useCallback(async () => {
+    try {
+      await loadOlderHistory();
+      toast.success("已刷新");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "刷新失败");
+    }
+  }, [loadOlderHistory]);
 
   return (
     <PageShell mode="fullHeight" className="gap-3 px-4 py-4 md:px-6 md:py-6">
@@ -309,9 +362,8 @@ export default function LogsPage() {
         }
       />
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          {/* 连接状态收进圆点，不额外占一行；断开时转灰。 */}
           <span
             className={cn(
               "inline-flex shrink-0 items-center gap-1.5 text-[12px]",
@@ -319,118 +371,269 @@ export default function LogsPage() {
             )}
             title={connected ? "实时日志流已连接" : "日志流已断开，重连中"}
           >
-            <span className={cn("size-1.5 rounded-full", connected ? "bg-emerald-500" : "bg-muted-foreground/40")} />
+            <span className={cn("size-1.5 rounded-full bg-current")} />
             {connected ? "实时" : "已断开"}
           </span>
-          {paused && (
-            <span
-              className="inline-flex shrink-0 items-center gap-1.5 text-[12px] text-tone-amber"
-              title="日志流已暂停，事件仍在缓冲"
-            >
-              已暂停{pausedBuffered > 0 ? ` · 缓冲 ${pausedBuffered} 条` : ""}
-            </span>
-          )}
-          <Input
-            placeholder="过滤(文本 / tag)…"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            className="h-8 max-w-xs font-mono text-xs"
-          />
+
+          <span className="text-muted-foreground shrink-0 text-[12px]">时间</span>
+          <Select
+            value={range}
+            onValueChange={(value) => {
+              setRange(value as RangeKey);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger size="sm" className="h-8 w-32">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="24h">最近24小时</SelectItem>
+              <SelectItem value="7d">最近7天</SelectItem>
+              <SelectItem value="30d">最近30天</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <span className="text-muted-foreground shrink-0 text-[12px]">级别</span>
           <div className="flex gap-1">
-            {(["all", "info", "warn", "error"] as const).map((lv) => (
+            {(["all", "info", "warn", "error"] as const).map((item) => (
               <Button
-                key={lv}
+                key={item}
                 size="sm"
-                variant={level === lv ? "default" : "outline"}
+                variant={level === item ? "default" : "outline"}
                 className="h-8"
-                onClick={() => setLevel(lv)}
+                onClick={() => {
+                  setLevel(item);
+                  setPage(1);
+                }}
               >
-                {lv === "all" ? "全部" : levelLabel[lv]}
+                {item === "all" ? "全部" : levelLabel[item]}
               </Button>
             ))}
           </div>
-          <Button
-            size="sm"
-            variant={paused ? "default" : "outline"}
-            className="h-8"
-            onClick={togglePause}
-            title={paused ? "恢复实时日志流并刷入缓冲" : "暂停实时日志流（事件继续缓冲）"}
-          >
-            {paused ? <PlayIcon className="mr-1.5 size-3.5" /> : <PauseIcon className="mr-1.5 size-3.5" />}
-            {paused ? "恢复" : "暂停缓冲"}
-          </Button>
-          <Button
-            size="sm"
-            variant="destructive"
-            className="h-8"
-            onClick={() => {
-              setLines([]);
-              setExpanded(null);
-              awayMaxSeqRef.current = 0;
-              atBottomRef.current = true;
-              setAtBottom(true);
+
+          <Input
+            placeholder="过滤（文本 / tag）…"
+            value={q}
+            onChange={(event) => {
+              setQ(event.target.value);
+              setPage(1);
             }}
-          >
+            className="h-8 w-56 font-mono text-xs"
+          />
+
+          <div className="flex-1" />
+
+          <Button size="sm" variant="outline" className="h-8" disabled={loadingHistory} onClick={() => void refresh()}>
+            <RefreshCwIcon />
+            刷新
+          </Button>
+          <Button size="sm" variant="destructive" className="h-8" onClick={() => setPendingAction("clear")}>
+            <Trash2Icon />
             清空
           </Button>
         </div>
 
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          <div
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              const near = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-              if (near === atBottomRef.current) return;
-              atBottomRef.current = near;
-              // 刚离开底部时记下当时的最大 seq，之后新增的才算积压。
-              if (!near) awayMaxSeqRef.current = maxSeqRef.current;
-              setAtBottom(near);
-            }}
-            className="min-h-0 flex-1 overflow-auto rounded-lg border bg-card p-2 font-mono text-xs leading-relaxed"
-          >
-            {hasMore && (
-              <div className="flex justify-center py-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 text-xs"
-                  disabled={loadingHistory}
-                  onClick={loadOlderHistory}
-                >
-                  {loadingHistory ? "加载中…" : "加载更早日志"}
-                </Button>
-              </div>
-            )}
-            {filtered.length === 0 ? (
-              <p className="py-10 text-center text-muted-foreground">暂无日志。</p>
-            ) : (
-              filtered.map((l) => (
-                <LogRow
-                  key={l.seq}
-                  line={l}
-                  open={expanded === l.seq}
-                  onToggle={toggleRow}
-                  onFilterTag={setQ}
-                  onCopy={copyLine}
-                />
-              ))
-            )}
-            <div ref={bottom} />
-          </div>
-          {!atBottom && (
-            <Button
-              size="sm"
-              className="absolute right-3 bottom-3 z-10 gap-1 rounded-full shadow-lg"
-              onClick={jumpToLatest}
-              aria-label="回到最新日志"
-              title="回到最新日志"
-            >
-              <ArrowDownIcon className="size-3.5" />
-              回到最新{freshCount > 0 ? ` · ${freshCount} 条新日志` : ""}
+        {selected.size > 0 && (
+          <div className="border-primary/20 bg-primary/10 text-primary flex flex-wrap items-center gap-2 rounded-lg border px-3 py-1.5 text-xs">
+            <span className="font-medium tabular-nums">已选 {selected.size} 条</span>
+            <Button variant="link" size="sm" className="text-primary h-7 px-1" onClick={() => selectAllOnPage(true)}>
+              选中本页
             </Button>
-          )}
+            <Button variant="link" size="sm" className="text-primary h-7 px-1" onClick={() => setSelected(new Set())}>
+              取消选择
+            </Button>
+            <div className="flex-1" />
+            <Button size="sm" variant="destructive" onClick={() => setPendingAction("delete")}>
+              <Trash2Icon />
+              批量删除
+            </Button>
+          </div>
+        )}
+
+        <div className="bg-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border">
+          <div className="min-h-0 flex-1 overflow-auto">
+            <Table className="table-fixed">
+              <colgroup>
+                <col style={{ width: 44 }} />
+                <col style={{ width: 76 }} />
+                <col style={{ width: 172 }} />
+                <col style={{ width: 80 }} />
+                <col style={{ width: 136 }} />
+                <col />
+                <col style={{ width: 68 }} />
+              </colgroup>
+              <TableHeader className="bg-card sticky top-0 z-10">
+                <TableRow>
+                  <TableHead>
+                    <Checkbox
+                      aria-label="全选当前页"
+                      checked={allPageSelected || (somePageSelected && "indeterminate")}
+                      onCheckedChange={(checked) => selectAllOnPage(checked === true)}
+                    />
+                  </TableHead>
+                  <TableHead className="text-left">#seq</TableHead>
+                  <SortableHead<LogSortField>
+                    field={sortField}
+                    label="时间"
+                    activeField={sortField}
+                    direction={sortDirection}
+                    align="left"
+                    onSort={handleSort}
+                  />
+                  <TableHead className="text-left">级别</TableHead>
+                  <TableHead className="text-left">标签</TableHead>
+                  <TableHead className="text-left">日志内容</TableHead>
+                  <TableHead className="text-left">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pageRows.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="text-muted-foreground py-10 text-center">
+                      暂无日志。
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  pageRows.flatMap((line) => {
+                    const open = expanded === line.seq;
+                    const rows = [
+                      <TableRow key={line.seq} data-state={selected.has(line.seq) ? "selected" : undefined}>
+                        <TableCell>
+                          <Checkbox
+                            aria-label={`选择 seq ${line.seq}`}
+                            checked={selected.has(line.seq)}
+                            onCheckedChange={(checked) => toggleOne(line.seq, checked === true)}
+                          />
+                        </TableCell>
+                        <TableCell className="text-muted-foreground text-left font-mono text-xs tabular-nums">
+                          {line.seq}
+                        </TableCell>
+                        <TableCell className="text-left font-mono text-xs tabular-nums">{fmtTime(line.ts)}</TableCell>
+                        <TableCell className="text-left">
+                          <span className={cn("inline-flex items-center gap-1.5 text-xs", levelTone[line.level])}>
+                            <span className="size-1.5 rounded-full bg-current" />
+                            {levelLabel[line.level]}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-left">
+                          {line.tag ? (
+                            <button
+                              type="button"
+                              className="bg-muted hover:bg-primary/10 hover:text-primary block max-w-full truncate rounded px-1 font-mono text-[11px]"
+                              onClick={() => {
+                                setQ(line.tag);
+                                setPage(1);
+                              }}
+                              title={`按此 tag 过滤：${line.tag}`}
+                            >
+                              {line.tag}
+                            </button>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="max-w-0 text-left">
+                          <button
+                            type="button"
+                            className="block w-full truncate text-left font-mono text-xs"
+                            onClick={() => toggleRow(line.seq)}
+                            title="展开 / 收起详情"
+                          >
+                            {displayText(line)}
+                          </button>
+                        </TableCell>
+                        <TableCell className="text-left">
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={open ? "收起详情" : "展开详情"}
+                            aria-expanded={open}
+                            onClick={() => toggleRow(line.seq)}
+                          >
+                            <ChevronDownIcon className={cn("transition-transform", open && "rotate-180")} />
+                          </Button>
+                        </TableCell>
+                      </TableRow>,
+                    ];
+                    if (open) {
+                      rows.push(
+                        <TableRow key={`${line.seq}-detail`}>
+                          <TableCell colSpan={7} className="bg-muted/30 p-0 text-left">
+                            <div className="border-border/60 m-2 rounded-md border p-2.5">
+                              <div className="text-muted-foreground mb-2 grid grid-cols-2 gap-x-4 gap-y-1 text-[12px] sm:grid-cols-5">
+                                <span>
+                                  seq：<span className="text-foreground">{line.seq}</span>
+                                </span>
+                                <span>
+                                  db_id：<span className="text-foreground">{line.db_id ?? "-"}</span>
+                                </span>
+                                <span>
+                                  时间：<span className="text-foreground">{fmtTime(line.ts)}</span>
+                                </span>
+                                <span className={levelTone[line.level]}>级别：{levelLabel[line.level]}</span>
+                                <span>
+                                  标签：<span className="text-foreground">{line.tag || "-"}</span>
+                                </span>
+                              </div>
+                              <div className="mb-1.5 flex justify-end">
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label="复制正文"
+                                  title="复制正文"
+                                  onClick={() => void copyLine(line)}
+                                >
+                                  <CopyIcon />
+                                </Button>
+                              </div>
+                              <pre className="text-foreground/85 m-0 max-h-64 overflow-auto font-mono text-[12px] leading-relaxed break-all whitespace-pre-wrap">
+                                {line.text}
+                              </pre>
+                            </div>
+                          </TableCell>
+                        </TableRow>,
+                      );
+                    }
+                    return rows;
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </div>
+          <TablePagination
+            page={page}
+            pageSize={pageSize}
+            total={filtered.length}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+            pageSizeOptions={[10, 20, 50, 100]}
+          />
         </div>
       </div>
+
+      <ConfirmDialog
+        open={pendingAction === "clear"}
+        onOpenChange={(open) => !open && setPendingAction(null)}
+        title="确认清空全部日志？"
+        description="将删除全部日志，删除后不可恢复。"
+        confirmLabel="确认清空"
+        danger
+        busy={busy}
+        onConfirm={() => clearAll()}
+      />
+      <ConfirmDialog
+        open={pendingAction === "delete"}
+        onOpenChange={(open) => !open && setPendingAction(null)}
+        title={`确认删除选中的 ${selected.size} 条日志？`}
+        description="将删除所选日志，删除后不可恢复。"
+        confirmLabel="批量删除"
+        danger
+        busy={busy}
+        onConfirm={() => deleteSelected()}
+      />
     </PageShell>
   );
 }

@@ -23,12 +23,17 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/RainClv/rapier/internal/corrctx"
 	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/internal/auditctx"
 )
 
 // dnsResolveTimeout 是出口侧域名解析的硬超时。DNS 卡住不能拖死整个代理。
 const dnsResolveTimeout = 2 * time.Second
+
+// dnsFailCacheTTL caches only failed/timeout resolutions briefly. Short enough
+// that a transient DNS outage recovers quickly, long enough to stop a black-holed
+// domain from stalling every request for the full timeout.
+const dnsFailCacheTTL = 2 * time.Second
 
 // defaultResolve 返回主机名当前解析到的所有 IP（字符串形态，直接喂给
 // db.CheckSelfTarget 的 ips 参数）。
@@ -93,7 +98,7 @@ func (t *Traffic) checkEgress(req *http.Request) db.SelfProtectVerdict {
 	// 无关联头 / 无回调 / 无授权时保持原 cfg，行为与旧版一致。
 	if fnPtr := t.taskAllowedTargets.Load(); fnPtr != nil && *fnPtr != nil {
 		corr := req.Header.Get("X-Rapier-Correlation")
-		if taskID := auditctx.TaskIDFromCorrelation(corr); taskID > 0 {
+		if taskID := corrctx.TaskIDFromCorrelation(corr); taskID > 0 {
 			if allowed := (*fnPtr)(taskID); len(allowed) > 0 {
 				cfg.AllowLocal = true
 				cfg.AllowedLocalTargets = allowed
@@ -107,6 +112,15 @@ func (t *Traffic) checkEgress(req *http.Request) db.SelfProtectVerdict {
 	if net.ParseIP(host) != nil {
 		return db.SelfProtectVerdict{}
 	}
+	// Failed/timeout resolutions are cached briefly: a black-holed domain would
+	// otherwise stall every proxied request for the full dnsResolveTimeout.
+	// Successful resolutions are deliberately NOT cached — see dnsFail field.
+	if exp, ok := t.dnsFail.Load(host); ok {
+		if until, ok := exp.(time.Time); ok && time.Now().Before(until) {
+			return db.SelfProtectVerdict{} // recent failure → same "allow" verdict, no re-resolve
+		}
+		t.dnsFail.Delete(host)
+	}
 	resolve := t.resolve
 	if resolve == nil {
 		resolve = defaultResolve
@@ -117,8 +131,10 @@ func (t *Traffic) checkEgress(req *http.Request) db.SelfProtectVerdict {
 	if err != nil || len(ips) == 0 {
 		// 解析失败不该变成放行——由调用方按本地靶场策略决定；这里保持
 		// 「无法证明有害就放行」，与登记期 CheckSelfTarget 的口径一致。
+		t.dnsFail.Store(host, time.Now().Add(dnsFailCacheTTL))
 		return db.SelfProtectVerdict{}
 	}
+	t.dnsFail.Delete(host) // a successful resolve clears any stale failure entry
 	// 关键：把解析出的 IP 与原请求端口一起判定。只传裸 IP 时端口为 0，
 	// AllowLocal=1 的本地靶场模式下自身端口（8091/8099）会被错误放行——
 	// "自身端口永不放开"必须优先于本地逃生口。构造 host:port 候选串即可

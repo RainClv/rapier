@@ -4,8 +4,7 @@ package db
 // 任务生命周期收进一条 append-only 哈希链。每种事件带因果指针 caused_by，
 // 使"谁改了配置 → 因此哪次审批放行 → 产出了什么结论"可被正向/反向遍历。
 //
-// 与 audit_events 的分工：audit_events 记执行轨迹（tool/model/approval 次数），
-// governance_events 记治理决策（状态变更与依据）。两者都 best-effort，均用 HMAC 可验签。
+// 本链记治理决策（状态变更与依据），best-effort，用 HMAC 可验签。
 // 链哈希只覆盖业务字段 + 前序哈希（不含 ts/id），读取侧可确定性重算。
 
 import (
@@ -53,9 +52,9 @@ type GovernanceEvent struct {
 	Ts        time.Time       `json:"ts"`
 	Kind      string          `json:"kind"`
 	Scope     string          `json:"scope"`
-	Ref       string          `json:"ref"`        // 对象标识：setting key / rule id / task id / approval id
-	Actor     string          `json:"actor"`      // 操作来源（用户/IP/系统标识）
-	CausedBy  int64           `json:"caused_by"`  // 因果指针：前序事件 id，0=无
+	Ref       string          `json:"ref"`       // 对象标识：setting key / rule id / task id / approval id
+	Actor     string          `json:"actor"`     // 操作来源（用户/IP/系统标识）
+	CausedBy  int64           `json:"caused_by"` // 因果指针：前序事件 id，0=无
 	Before    json.RawMessage `json:"before,omitempty"`
 	After     json.RawMessage `json:"after,omitempty"`
 	Detail    string          `json:"detail,omitempty"` // 不可结构化的补充说明（如决策依据）
@@ -184,62 +183,6 @@ FROM governance_events WHERE id=$1`, id).Scan(
 		e.After = json.RawMessage(after)
 	}
 	return &e, nil
-}
-
-// ConfigDrift 是一处配置漂移：治理链记录的最近期望值与当前生效值不一致。
-type ConfigDrift struct {
-	Key      string `json:"key"`
-	Expected string `json:"expected"` // 治理链最近一次 config.changed 的 after
-	Actual   string `json:"actual"`   // settings 当前值
-}
-
-// DetectConfigDrift 把治理链里每个 config key 的最新 after 与当前 settings 对比。
-// 绕过 UI 直接改库会造成漂移——这是"我以为关了其实开着"这类问题的检测手段。
-// 从未进过治理链的 key 不视为漂移（存量行为）。
-func (d *DB) DetectConfigDrift() ([]ConfigDrift, error) {
-	// 每个 key 取最新一条 config.changed 的 after。
-	rows, err := d.Query(`
-SELECT DISTINCT ON (ref) ref, COALESCE(after::text,'')
-FROM governance_events
-WHERE kind=$1 AND scope=$2
-ORDER BY ref, id DESC`, GovConfigChanged, GovScopeConfig)
-	if err != nil {
-		return nil, err
-	}
-	expected := make(map[string]string)
-	for rows.Next() {
-		var k, v string
-		if err := rows.Scan(&k, &v); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		// after 存的是 JSON 字符串（如 "true"），解出纯值。
-		var s string
-		if json.Unmarshal([]byte(v), &s) == nil {
-			expected[k] = s
-		} else {
-			expected[k] = v
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	actual, err := d.SnapshotSettings()
-	if err != nil {
-		return nil, err
-	}
-	var out []ConfigDrift
-	for k, exp := range expected {
-		cur, ok := actual[k]
-		if !ok {
-			cur = ""
-		}
-		if cur != exp {
-			out = append(out, ConfigDrift{Key: k, Expected: exp, Actual: cur})
-		}
-	}
-	return out, nil
 }
 
 // VerifyGovernanceChain 重算哈希、prev 衔接、可选验签，返回首个异常事件 id（1-based 序号）。

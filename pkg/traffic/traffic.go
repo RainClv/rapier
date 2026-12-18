@@ -130,7 +130,7 @@ const (
 // TrafficSearchDescription is persisted into the tool catalog for new and
 // upgraded installations. Keep it in the traffic package so the runtime tool
 // and the catalog migration cannot drift apart.
-const TrafficSearchDescription = "查询记录代理已抓取的目标流量（必须指定 host；支持裸主机、主机:端口或完整 URL，可再按 URL 子串或正文关键词过滤）。指定端口时只返回该服务的流量，避免同一 IP 的不同端口串包。body_contains 会在已抓取的请求/响应头与正文中做全文搜索，支持任意子串和中文（至少 3 个字符）。仅返回极轻量索引(id/method/url/status/resp_len)，不含响应内容；结果非空后必须用 traffic_get 逐条核实请求/响应，再把确实支持当前漏洞的 ID 交给 bind_finding_traffic。默认只返回 3 条、每页最多 10 条；结果多时用 page 翻页。"
+const TrafficSearchDescription = "查询记录代理已抓取的目标流量（必须指定 host；支持裸主机、主机:端口或完整 URL，可再按 URL 子串或正文关键词过滤）。指定端口时只返回该服务的流量，避免同一 IP 的不同端口串包。body_contains 会在已抓取的请求/响应头与正文中做全文搜索，支持任意子串和中文（至少 3 个字符）。仅返回极轻量索引(id/method/url/status/resp_len)，不含响应内容；结果非空后必须用 traffic_get 逐条核实请求/响应原文。默认只返回 3 条、每页最多 10 条；结果多时用 page 翻页。"
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
@@ -186,6 +186,12 @@ type Traffic struct {
 	// re-reading it per request would make the hot proxy path do env I/O.
 	guardCfg db.SelfProtectConfig
 	resolve  func(context.Context, string) ([]string, error)
+	// dnsFail caches only FAILED/timeout resolutions for a few seconds so a
+	// black-holed domain can't stall every proxied request for the full
+	// dnsResolveTimeout. Successful resolutions are NEVER cached: caching a
+	// "safe" IP would open a DNS-rebinding window where a host flips to
+	// 127.0.0.1 while the guard still trusts the cached public IP.
+	dnsFail sync.Map // host(string) -> time.Time (failure expiry)
 	// taskAllowedTargets resolves a task's allow-rule-authorized local targets
 	// from the X-Rapier-Correlation header on the proxied request. Injected by
 	// server (which owns AssetStore) so the egress guard shares ONE source of
@@ -508,8 +514,16 @@ func (t *Traffic) Close() error {
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
 	}
+	var closeErr error
+	if t.proxy != nil {
+		closeErr = t.proxy.Close()
+	}
 	t.reaping.Wait()
-	return t.db.Close()
+	dbErr := t.db.Close()
+	if closeErr != nil {
+		return closeErr
+	}
+	return dbErr
 }
 
 // stopping reports whether Close has been called. A nil channel (the zero value)
@@ -618,7 +632,12 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	tmpl := db.TemplatePath(f.Request.URL.EscapedPath())
 	n := t.seq.Add(1)
 	now := time.Now()
-	id := fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
+	// Use the full monotonic sequence, not n%10000: at high request rates the
+	// 4-digit counter wrapped within a second, and INSERT OR REPLACE silently
+	// overwrote an earlier exchange while leaving its ex_fts row orphaned. The
+	// process-wide atomic seq is unique on its own; the unix prefix keeps ids
+	// human-readable and sorted by time.
+	id := fmt.Sprintf("%d-%d", now.Unix(), n)
 
 	ct := f.Response.Header.Get("Content-Type")
 	// 请求侧 Content-Type 单独存一列：它是「本任务有没有 XML 接口 / 上传点」的
@@ -727,9 +746,42 @@ func (t *Traffic) spill(body []byte, contentType string) storedBody {
 		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
 	}
 	blobPath := filepath.Join(blobDir, h+".bin")
-	if _, err := os.Stat(blobPath); os.IsNotExist(err) {
-		if err := os.WriteFile(blobPath, body, 0o644); err != nil {
+	// Atomic write: a crash mid-write must never leave a hash-named partial file
+	// that later Stat hits forever. Write to a unique temp in the same directory
+	// (same filesystem → rename is atomic), then rename into place. An existing
+	// file is trusted only when its size matches; a truncated/corrupt one is
+	// overwritten via the same temp+rename path.
+	complete := false
+	if st, err := os.Stat(blobPath); err == nil && st.Size() == int64(len(body)) {
+		complete = true
+	}
+	if !complete {
+		tmp, err := os.CreateTemp(blobDir, "."+h+"-*.tmp")
+		if err != nil {
+			log.Printf("[traffic] 建 blob 临时文件失败：%v", err)
+			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
+		}
+		tmpName := tmp.Name()
+		if _, err := tmp.Write(body); err != nil {
+			tmp.Close()
+			os.Remove(tmpName)
 			log.Printf("[traffic] 写 blob %s 失败：%v", h, err)
+			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
+		}
+		if err := tmp.Sync(); err != nil {
+			tmp.Close()
+			os.Remove(tmpName)
+			log.Printf("[traffic] sync blob %s 失败：%v", h, err)
+			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
+		}
+		if err := tmp.Close(); err != nil {
+			os.Remove(tmpName)
+			log.Printf("[traffic] 关闭 blob %s 失败：%v", h, err)
+			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
+		}
+		if err := os.Rename(tmpName, blobPath); err != nil {
+			os.Remove(tmpName)
+			log.Printf("[traffic] 提交 blob %s 失败：%v", h, err)
 			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
 		}
 	}
@@ -862,6 +914,9 @@ func sanitize(s string) string {
 }
 
 var blobHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// legacyBlobRefRe 匹配历史报文里残留的 @blob sha256:<hash> 引用。
+var legacyBlobRefRe = regexp.MustCompile(`@blob sha256:([0-9a-f]{64})`)
 
 // blobPath locates a stored blob. Current writes use one bucket level; blobs
 // written before that change used two, so both layouts are probed rather than
@@ -2196,7 +2251,6 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 	if n == 0 {
 		return nil
 	}
-	blobRe := regexp.MustCompile(`@blob sha256:([0-9a-f]{64})`)
 	return filepath.WalkDir(t.dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d == nil {
 			return nil // skip unreadable entries
@@ -2215,7 +2269,7 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 		if err != nil {
 			return nil
 		}
-		for _, m := range blobRe.FindAllSubmatch(b, -1) {
+		for _, m := range legacyBlobRefRe.FindAllSubmatch(b, -1) {
 			refs[string(m[1])] = struct{}{}
 		}
 		return nil

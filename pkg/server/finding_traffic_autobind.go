@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/RainClv/rapier/internal/corrctx"
 	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/internal/auditctx"
 	"github.com/RainClv/rapier/pkg/traffic"
 )
 
@@ -48,7 +48,7 @@ func (s *Server) autoBindFindingTraffic(w http.ResponseWriter, r *http.Request) 
 	// 当前 finding 的关联号：task:<task_id>/intent:<node_id>。
 	corr := ""
 	if f.TaskID != nil && f.NodeID != nil && *f.TaskID > 0 && *f.NodeID > 0 {
-		corr = auditctx.ForIntent(strconv.FormatInt(*f.TaskID, 10), *f.NodeID)
+		corr = corrctx.ForIntent(strconv.FormatInt(*f.TaskID, 10), *f.NodeID)
 	}
 
 	// 候选来源：evidence 里明确引用的 id（proof）+ 按关联号查到的（supporting）。
@@ -97,7 +97,7 @@ func (s *Server) autoBindFindingTraffic(w http.ResponseWriter, r *http.Request) 
 	var refs []db.TrafficRef
 	err = s.m.traffic.ReadEvidence(r.Context(), ids, func(e traffic.EvidenceExchange) error {
 		// 关联号匹配是「可升 proof」的硬条件：防跨任务乱绑、防文字自述直接升格。
-		matched := corr != "" && headHasCorrelation(e.ReqHead, corr)
+		matched := corr != "" && corrctx.HeadHasCorrelation(e.ReqHead, corr)
 		if !candidateExplicit[e.ID] && !matched {
 			return nil // 关联号兜底找到的但 corr 不匹配：丢弃
 		}
@@ -124,19 +124,4 @@ func (s *Server) autoBindFindingTraffic(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, 200, trafficSummary(out))
-}
-
-// headHasCorrelation 判断原始请求头块里 X-Rapier-Correlation 是否等于 want。
-func headHasCorrelation(head, want string) bool {
-	for _, line := range strings.Split(head, "\n") {
-		i := strings.IndexByte(line, ':')
-		if i <= 0 {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(line[:i]), "X-Rapier-Correlation") &&
-			strings.TrimSpace(line[i+1:]) == want {
-			return true
-		}
-	}
-	return false
 }

@@ -1020,11 +1020,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   <thead>
                     <tr className="text-muted-foreground border-b text-left text-xs">
                       <th className="py-1.5 pr-3 font-medium">模型</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">调用</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">输入</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">输出</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">缓存读</th>
-                      <th className="py-1.5 text-right font-medium">命中率</th>
+                      <th className="py-1.5 pr-3 text-center font-medium">调用</th>
+                      <th className="py-1.5 pr-3 text-center font-medium">输入</th>
+                      <th className="py-1.5 pr-3 text-center font-medium">输出</th>
+                      <th className="py-1.5 pr-3 text-center font-medium">缓存读</th>
+                      <th className="py-1.5 text-center font-medium">命中率</th>
                     </tr>
                   </thead>
                   <tbody>

@@ -15,10 +15,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/pkg/agent"
 	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/pkg/evidence"
-	actool "github.com/RainClv/rapier/internal/norma/tool"
 )
 
 func (s *Server) evidenceStore() *evidence.Store {
@@ -444,7 +444,7 @@ func (s *Server) deleteFindingTrafficShot(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) toolGetFindingTraffic() actool.CoreTool {
-	return roTool("get_finding_traffic", "读取漏洞已绑定的真实流量证据。写报告的取证入口是 finding_report_context（已返回证据 version 与每条绑定的正文预览），本工具只用于两类例外：① 某条预览标记 *_truncated=true 且那段正文是核心证明，按 binding_id + side(request/response) 分段读那一条，不要遍历全部绑定；② 调用 bind_finding_traffic 补绑后重新读取最新 version。finding_id 使用 finding_report_context 返回的独立漏洞记录 ID（不是探索节点 ID）。空清单是正常情况，不强制绑定。写报告时把 version 作为 evidence_version 传给 update_finding_report，后者 finding_id 仍使用探索节点 ID。",
+	return roTool("get_finding_traffic", "读取漏洞已绑定的真实流量证据。写报告的取证入口是 finding_report_context（已返回证据 version 与每条绑定的正文预览），本工具只用于一个例外：某条预览标记 *_truncated=true 且那段正文是核心证明，按 binding_id + side(request/response) 分段读那一条，不要遍历全部绑定。finding_id 使用 finding_report_context 返回的独立漏洞记录 ID（不是探索节点 ID）。空清单是正常情况，不强制绑定。写报告时把 version 作为 evidence_version 传给 update_finding_report，后者 finding_id 仍使用探索节点 ID。",
 		objSchema(map[string]any{"finding_id": strParam("独立漏洞记录 ID"), "binding_id": strParam("清单里的绑定 ID，省略则返回清单"), "side": strParam("request 或 response，默认 response"), "offset": map[string]any{"type": "integer"}, "length": map[string]any{"type": "integer"}}, "finding_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {

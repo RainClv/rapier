@@ -76,9 +76,6 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		if cut {
 			hint["text_truncated"] = true
 		}
-		if findingTrafficBindingEnabled() && p["traffic_refs"] != nil {
-			hint["traffic_refs"] = p["traffic_refs"]
-		}
 		hsum = append(hsum, hint)
 	}
 	out["hints"] = hsum
@@ -1575,10 +1572,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeTool("report_finding", "记录你在本次运行里真实触发过的漏洞。evidence 必填：贴命令/请求与关键响应行（例如 `curl -i '…/?id=1%27'` → `HTTP/1.1 500` + `SQL syntax error`），要能让别人照着复现；只有版本比对、CVE 匹配、代码推断不算。默认证据等级是 unverified（仅自述）；绑定 proof 流量或经独立复测确认后才升为 verified。任务上下文传当前 intent_id。返回的 finding_id 是独立漏洞记录 ID，finding_node_id 是探索节点 ID（第一行保留该节点编号）。", obj(map[string]any{
 		"vulnclass": str("漏洞类别"), "name": str("漏洞名称"), "severity": str("critical|high|medium|low"), "summary": str("发现摘要"),
 		"intent_id": idp("当前任务的意图 id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "受影响资产 id"},
-		"evidence":         str("【必填】可复现证据：执行的命令/请求原文 + 关键响应行，或 PoC 步骤。只写「可能存在」「疑似」这类判断会被拒收——那种情况用 record_fact 记成 inferred 结论，不要当漏洞上报。"),
-		"evidence_hint_id": idp("可选：本任务中对应此漏洞的提示节点 ID，自动携带其结构化 traffic_refs；不能引用继承提示或其他漏洞的提示"),
-		"traffic_refs": map[string]any{"type": "array", "description": "可选；HTTP/HTTPS 漏洞先检索并逐条核实请求/响应确实支持漏洞结论，再按复现顺序填写真实 ID。TCP 等非 HTTP 漏洞、未采集或找不到确切记录时省略或传 []，不阻止上报；可在 evidence 说明原因并提供其他可验证证据。不要猜测 ID、按域名/时间推定关联或仅为补包重复探测。用途 baseline 正常对照 / proof 漏洞证明 / verification 补充验证 / supporting 证据补充（全部作为复现流程步骤内嵌，不单列证据段）。",
-			"items": obj(map[string]any{"traffic_id": str("traffic_search 返回的真实流量 ID"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("该流量如何支持漏洞结论")}, "traffic_id")},
+		"evidence": str("【必填】可复现证据：执行的命令/请求原文 + 关键响应行，或 PoC 步骤。只写「可能存在」「疑似」这类判断会被拒收——那种情况用 record_fact 记成 inferred 结论，不要当漏洞上报。"),
 		// 复现过程就地结构化落库。request/response 存完整可重放 RAW HTTP 报文
 		// (请求行/状态行+头+body),traffic_id 把该步截图插到报告步骤下方。不写预期结果。
 		"reproduction_steps": map[string]any{"type": "array", "description": "可选；把真实发出的复现过程按步骤结构化记录（agent 执行利用时就地写,绝不事后编造）。每步：request 填【完整 RAW 原始请求报文】——从请求行开始、含 Host/关键头/空行/body 的原文，可直接粘进 Burp Repeater 重放（不要写成「访问 xx」「发送请求」这类描述，也不要写 curl 命令）；response 填【完整 RAW 原始响应报文】——状态行+关键响应头+空行+正文片段；traffic_id 填该步已录制的真实流量 ID（可选,用于把该步截图插到报告步骤下方）。按发起顺序编号,一步一个请求、一步一张对应截图。TCP/无包时 traffic_id 省略、request 填完整命令原文。空数组表示不记步骤。严禁预期结果/推测字段——只记录观测到的真实报文。",
@@ -1601,8 +1595,6 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			VulnClass, Name, Severity, Summary, Evidence string
 			IntentID                                     json.RawMessage   `json:"intent_id"`
 			AssetIDs                                     []json.RawMessage `json:"asset_ids"`
-			TrafficRefs                                  []db.TrafficRef   `json:"traffic_refs"`
-			EvidenceHintID                               json.RawMessage   `json:"evidence_hint_id"`
 			// P8-1 / P8-3
 			ReproductionSteps []db.ReproductionStep `json:"reproduction_steps"`
 			CVSSVector        string                `json:"cvss_vector"`
@@ -1614,7 +1606,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			return actool.Errorf(err.Error()), nil
 		}
 		if t.ts == nil {
-			return actool.Errorf("report_finding 需要任务上下文；平台对话请通过 add_task_hint 向对应任务交接漏洞，并在提示中携带已有的 traffic_refs，由任务 Agent 登记。已登记漏洞可用 bind_finding_traffic 补绑。"), nil
+			return actool.Errorf("report_finding 需要任务上下文；平台对话请通过 add_task_hint 向对应任务交接漏洞，由任务 Agent 登记。"), nil
 		}
 		// 复核者不得产出新漏洞：它的职责是裁决已有结论。允许登记的话，一条"复核"意图
 		// 就能顺手塞进新漏洞，图上的意图语义和证据门槛同时失效。
@@ -1628,21 +1620,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			return actool.Errorf(fmt.Sprintf(
 				"evidence 不足以支撑一个漏洞结论（当前 %d 字，至少 %d 字）：需要可复现的东西——执行的命令或请求原文 + 关键响应行/回显、或 PoC 步骤。若只是「疑似/可能存在」，请改用 record_fact 记成 confidence=inferred 的结论，等复现后再报漏洞。", n, minFindingEvidenceRunes)), nil
 		}
-		// Auto-binding off: ignore the evidence params instead of rejecting the call.
-		// stripTrafficParameters already removes them from the advertised schema, but
-		// models routinely emit fields anyway — failing here would discard a confirmed
-		// finding over a stray parameter. The success path below reports evidence_status
-		// "not_bound" with the "已关闭，可在页面人工关联" note, which is what the caller needs.
-		if !findingTrafficBindingEnabled() {
-			a.TrafficRefs, a.EvidenceHintID = nil, nil
-		}
-		if len(a.EvidenceHintID) > 0 && pid(a.EvidenceHintID) <= 0 {
-			return actool.Errorf("evidence_hint_id 必须为有效的提示节点 ID；无交接提示时省略"), nil
-		}
-		refs, err := t.findingRefsFromHint(pid(a.EvidenceHintID), a.TrafficRefs)
-		if err != nil {
-			return actool.Errorf(err.Error()), nil
-		}
+		// Agent 自动绑定已移除：不再接模型给的流量引用。证据由代码层
+		// Store.Record 从 evidence + 意图关联号确定性补齐（零 token）。
 		if iid := pid(a.IntentID); iid > 0 {
 			node, nerr := t.ts.GetNode(iid)
 			if nerr != nil || node == nil || node.Kind != db.KindIntent || !intentStateAcceptsWrites(node.State) {
@@ -1651,10 +1630,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), CVSSVector: a.CVSSVector, Impact: a.Impact, Remediation: a.Remediation, ReproductionSteps: a.ReproductionSteps, SourceRefs: db.NormalizeSourceRefs(a.SourceRefs, 50)}
 		var recorded *db.RecordedFinding
+		var err error
 		if t.findingRecorder != nil {
-			recorded, err = t.findingRecorder.Record(ctx, input, refs)
-		} else if len(refs) > 0 {
-			return actool.Errorf("流量证据存储不可用；未登记漏洞"), nil
+			recorded, err = t.findingRecorder.Record(ctx, input, nil)
 		} else {
 			recorded, err = t.ts.RecordFinding(ctx, input)
 		}
@@ -1733,10 +1711,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		result.EvidenceSignal = sig
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
-			result.EvidenceNote = "漏洞已保存，未绑定流量。TCP/无包情形可正常继续；若已有核实的 HTTP 流量，请用可用的 bind_finding_traffic 或漏洞页面补绑，再完成证据交接。不要重复创建漏洞。"
-			if !findingTrafficBindingEnabled() {
-				result.EvidenceNote = "漏洞已保存。Agent 自动绑定流量已关闭，可在页面人工关联流量。"
-			}
+			result.EvidenceNote = "漏洞已保存，未绑定流量。TCP/无包情形可正常继续；若已有核实的 HTTP 流量，请在漏洞页面人工关联，再完成证据交接。不要重复创建漏洞。"
 		}
 		if result.Verification == db.FindingVerifyUnverified {
 			result.EvidenceNote = strings.TrimSpace(result.EvidenceNote + " 当前等级 unverified（只有你写的文字证据）；绑定 proof 流量或经独立复测确认后才会变成 verified——报告里不要把它写成已验证。")
@@ -2046,19 +2021,15 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 }
 
 type hintItem struct {
-	Text        string            `json:"text"`
-	AssetIDs    []json.RawMessage `json:"asset_ids"`
-	TrafficRefs []db.TrafficRef   `json:"traffic_refs"`
+	Text     string            `json:"text"`
+	AssetIDs []json.RawMessage `json:"asset_ids"`
 }
 
 // addOneHint 挂一条 hint 节点(active/human)到探索图,可锚定资产,返回 id 与是否新建。
-// 幂等(重试安全):hint 语义由 text + traffic_refs + 锚定资产决定,重放同一次 add_hint
+// 幂等(重试安全):hint 语义由 text + 锚定资产决定,重放同一次 add_hint
 // 命中同一 dedupe_key 时复用既有节点(created=false)。created=false 时 addHint 不得
 // 再唤醒 planner——重复唤醒会再触发一轮规划,把「重复 hint」放大成「重复意图」。
 func (t *ToolSet) addOneHint(it hintItem) (int64, bool, error) {
-	if len(it.TrafficRefs) > 0 && !findingTrafficBindingEnabled() {
-		return 0, false, fmt.Errorf("Agent 自动绑定流量已关闭，未保存携带 traffic_refs 的提示；可在系统设置开启，或仅交接文字")
-	}
 	if strings.TrimSpace(it.Text) == "" {
 		return 0, false, fmt.Errorf("text 不能为空")
 	}
@@ -2068,18 +2039,11 @@ func (t *ToolSet) addOneHint(it hintItem) (int64, bool, error) {
 			anchors = append(anchors, tid)
 		}
 	}
-	refs, err := db.NormalizeTrafficRefs(it.TrafficRefs)
-	if err != nil {
-		return 0, false, err
-	}
 	payload := map[string]any{"text": it.Text}
-	if len(refs) > 0 {
-		payload["traffic_refs"] = refs
-	}
 	// 唤醒 planner 不在此处逐条做——由 addHint 在整批写完后统一触发一次（带上提示文本），
 	// 避免一次 add_hint 多条提示逐条刷屏 planner 的触发行。
 	return t.ts.AddNodeIdempotent(db.KindHint, payload, 0, "active", "human", anchors,
-		hintDedupeKey(it.Text, refs, anchors))
+		hintDedupeKey(it.Text, nil, anchors))
 }
 
 // hintDedupeKey 归一化 text + 流量引用 + 锚定资产取 hash。traffic_refs 归一化后是

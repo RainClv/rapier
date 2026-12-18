@@ -73,25 +73,17 @@ func (d *DB) EnsureLLMUsageTable() error {
 // InsertLLMUsage appends one metering row. Best-effort: callers log and continue on
 // error (a lost metering row must never break the LLM call).
 func (d *DB) InsertLLMUsage(u *LLMUsage) error {
-	_, err := d.InsertLLMUsageReturningID(u)
-	return err
-}
-
-// InsertLLMUsageReturningID 与 InsertLLMUsage 同语义，额外返回行 id。审计链
-// （P1-1）要把 model_call_id 与 llm_usage 精确对应，不能让两边各生成一个号。
-func (d *DB) InsertLLMUsageReturningID(u *LLMUsage) (int64, error) {
 	var expID any
 	if u.ExplorationID > 0 {
 		expID = u.ExplorationID
 	}
-	var id int64
-	err := d.QueryRow(`
+	_, err := d.Exec(`
 INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, reasoning, status)
 VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12)
-RETURNING id`,
+`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
-		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Reasoning, u.Status).Scan(&id)
-	return id, err
+		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Reasoning, u.Status)
+	return err
 }
 
 // TokenByModel aggregates a task's LLM token usage grouped by model, most-used

@@ -162,6 +162,7 @@ func tacticalPrior(vulnNodes []*db.Node, uncovered []string) []map[string]any {
 //   - hops：离「目标级影响」的粗略跳数（凭据/横向更接近终点）；
 //   - stealth：动静等级（持久化/凭据采集动静大，侦察/协议探测小）；
 //   - cost：工程代价（需要多主机/多凭据的更高）。
+//
 // 全部为提示性标签，供 planner 排序；「参考指向不是授权」纪律不变。
 func nextStepAxes(phase string) map[string]any {
 	type axes struct{ hops, stealth, cost int }

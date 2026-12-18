@@ -22,7 +22,6 @@ const ReporterAgentKey = "reporter"
 var reporterRegenerateTools = []string{
 	"finding_report_context",
 	"get_finding_traffic",
-	"bind_finding_traffic",
 	"update_finding_report",
 }
 
@@ -44,9 +43,9 @@ func reporterRegenerateMessage(taskID, nodeID int64, findingName string, hadRepo
 	}
 	b.WriteString("第一步且通常唯一一次取证：调用 finding_report_context(task_id, finding_node_id)，它一次给全节点详情、finding 记录、evidence_version、流量绑定/预览与 work 步骤回显片段。")
 	b.WriteString("之后直接写报告：你没有被授予 traffic_search / traffic_get，也不要用 Bash 读本地产物——证据只能来自这次返回的绑定清单与预览。")
-	b.WriteString("只有两个例外：① 某条流量预览 *_truncated=true 且是核心证明，按 binding_id 用 get_finding_traffic 分段读那一条；")
-	b.WriteString("② 确需补绑新流量（ID 必须已由 context 或上报者明确给出），调 bind_finding_traffic 后必须重新 get_finding_traffic 取最新 version。")
-	b.WriteString("最后 update_finding_report(finding_id=探索节点 id, report, evidence_version=context 的 version；补绑则用重读的 version) 保存。")
+	b.WriteString("只有一个例外：某条流量预览 *_truncated=true 且是核心证明，按 binding_id 用 get_finding_traffic 分段读那一条，分段读不改变 version。")
+	b.WriteString("证据以本次 context 返回的绑定清单为准，不补绑、不为凑包重新探测；没有绑定流量就依据文字/命令证据写并在报告里如实说明。")
+	b.WriteString("最后 update_finding_report(finding_id=探索节点 id, report, evidence_version=context 的 version) 保存。")
 	b.WriteString("报告固定四段：漏洞描述 / 形成原因 / 漏洞复现流程 / 修复建议；证据原文与截图直接内联进复现流程对应步骤，全文即唯一交付物，不另起证据/辅助证据章节，也不写「以下流程对应本漏洞已绑定的 N 条流量」这类套话。")
 	b.WriteString("证据不足以支撑某段时如实写明「未验证」，不要虚构请求响应或复现结果。")
 	return b.String()

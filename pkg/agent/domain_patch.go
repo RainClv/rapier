@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
+	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/pkg/codeaudit"
 	"github.com/RainClv/rapier/pkg/db"
-	actool "github.com/RainClv/rapier/internal/norma/tool"
 )
 
 // PatchVerdict 是补丁验证的工件派生结论（零 LLM 判定）。

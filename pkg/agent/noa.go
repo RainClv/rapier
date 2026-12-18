@@ -8,9 +8,9 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/internal/norma/agentcore"
 	"github.com/RainClv/rapier/internal/norma/noaadapter"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // noaCompressDetail renders the ledger detail for one successful compression.

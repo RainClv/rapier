@@ -307,10 +307,10 @@ export default function WorkspacePage() {
                 <TableRow>
                   <TableHead>名称</TableHead>
                   <TableHead className="w-28">类型</TableHead>
-                  <TableHead className="w-28 text-right">大小</TableHead>
+                  <TableHead className="w-28 text-center">大小</TableHead>
                   <TableHead className="w-40">修改时间</TableHead>
                   <TableHead className="w-32">关联任务</TableHead>
-                  <TableHead className="w-24 text-right">操作</TableHead>
+                  <TableHead className="w-24 text-center">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -338,7 +338,7 @@ export default function WorkspacePage() {
                       </button>
                     </TableCell>
                     <TableCell className="text-muted-foreground text-xs">{fileKind(e.name, e.dir)}</TableCell>
-                    <TableCell className="text-muted-foreground text-right font-mono text-xs">
+                    <TableCell className="text-muted-foreground text-center font-mono text-xs">
                       {e.dir ? "—" : fmtSize(e.size)}
                     </TableCell>
                     <TableCell className="text-muted-foreground text-xs">{fmtTime(e.mtime)}</TableCell>

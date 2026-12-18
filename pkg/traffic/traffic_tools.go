@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/RainClv/rapier/internal/corrctx"
 	"github.com/RainClv/rapier/internal/norma/permission"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
 )
@@ -140,39 +141,10 @@ func clip(s string, max int) string {
 	return s[:max] + fmt.Sprintf("\n... [截断，共 %d 字节；完整在流量文件树] ...", len(s))
 }
 
-// RecentCorrelationIDs 返回时间窗内带 X-Rapier-Correlation 请求头的流量关联 ID。
-// P1-1 的孤儿对账只认这个头：没有头的流量（Bash/curl、手工浏览）无法归因到
-// 某次工具调用，不参与判定，避免把无关流量算成告警。
-func (t *Traffic) RecentCorrelationIDs(since int64) ([]string, error) {
-	if t == nil || t.db == nil {
-		return nil, nil
-	}
-	rows, err := t.db.Query(`
-SELECT b.req_head FROM exchange_bodies b JOIN exchanges e ON e.id=b.id
-WHERE e.ts>=? AND b.req_head<>''`, since)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	seen := map[string]bool{}
-	var out []string
-	for rows.Next() {
-		var head string
-		if err := rows.Scan(&head); err != nil {
-			return nil, err
-		}
-		if corr := headerValue(head, "X-Rapier-Correlation"); corr != "" && !seen[corr] {
-			seen[corr] = true
-			out = append(out, corr)
-		}
-	}
-	return out, rows.Err()
-}
-
 // CorrelationTrafficIDs 返回请求头 X-Rapier-Correlation 精确等于 corr 的流量 ID，
 // 按时间正序、最多 limit 条。供 finding 落库时按当前意图的关联号确定性地取回
 // 该意图经平台 HTTP 工具发出的真实请求，作为证据锚点（supporting）绑定。
-// 没有该头的流量（Bash/curl、手工浏览）无法归因，不参与——与孤儿对账同口径。
+// 没有该头的流量（Bash/curl、手工浏览）无法归因，不参与。
 func (t *Traffic) CorrelationTrafficIDs(corr string, limit int) ([]string, error) {
 	if t == nil || t.db == nil || corr == "" {
 		return nil, nil
@@ -193,7 +165,7 @@ WHERE b.req_head<>'' ORDER BY e.ts ASC, e.id ASC`)
 		if err := rows.Scan(&id, &head); err != nil {
 			return nil, err
 		}
-		if headerValue(head, "X-Rapier-Correlation") == corr {
+		if corrctx.HeaderValue(head) == corr {
 			out = append(out, id)
 			if len(out) >= limit {
 				break
@@ -201,19 +173,4 @@ WHERE b.req_head<>'' ORDER BY e.ts ASC, e.id ASC`)
 		}
 	}
 	return out, rows.Err()
-}
-
-// headerValue 从严解读原始请求头块：冒号前行名忽略大小写与首尾空白，
-// 冒号后去掉前导空格。解析失败返回空串，不抛错（流量记录可能被截断）。
-func headerValue(head, name string) string {
-	for _, line := range strings.Split(head, "\n") {
-		i := strings.IndexByte(line, ':')
-		if i <= 0 {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(line[:i]), name) {
-			return strings.TrimSpace(line[i+1:])
-		}
-	}
-	return ""
 }

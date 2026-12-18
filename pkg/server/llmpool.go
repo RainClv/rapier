@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RainClv/rapier/internal/norma/llm"
 	"github.com/RainClv/rapier/pkg/agent"
 	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/internal/norma/llm"
 	"github.com/RainClv/rapier/pkg/llmpool"
 )
 

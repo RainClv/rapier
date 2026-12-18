@@ -42,9 +42,9 @@ var phaseEffects = map[string]effectKind{
 	"file-upload": effectFoothold, "cmdi": effectFoothold,
 	"ssti": effectFoothold, "deserialization": effectFoothold,
 	"postex": effectFoothold, "persistence": effectFoothold,
-	"host-privesc": effectAccess,
+	"host-privesc":      effectAccess,
 	"credential-access": effectCredential,
-	"lateral-movement": effectReach, "ad-attack": effectReach,
+	"lateral-movement":  effectReach, "ad-attack": effectReach,
 	"cloud-container": effectCredential, "port-scan": effectReach,
 	"ssrf": effectReach,
 }

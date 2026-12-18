@@ -129,7 +129,6 @@ const TOOL_GROUP_BY_KEY: Record<string, ToolGroupId> = {
   update_finding_report: "orchestrate",
   finding_report_context: "orchestrate",
   get_finding_traffic: "orchestrate",
-  bind_finding_traffic: "orchestrate",
   add_task_hint: "orchestrate",
   get_task_worker_trace: "orchestrate",
   list_task_worker_traces: "orchestrate",
@@ -159,7 +158,7 @@ function groupOf(key: string, fromServer?: string): ToolGroupId {
 }
 
 // 矩阵列的固定顺序：内置角色按「规划 → 执行 → 编排 → 专用」排，未知角色追加在末尾。
-// reporter 是漏洞上报专用角色（绑 bind_finding_traffic），retester 是漏洞复测专用角色
+// reporter 是漏洞报告撰写专用角色，retester 是漏洞复测专用角色
 // （db.FindingRetestAgentKey，只绑两个复测工具）。
 const BUILTIN_AGENT_ORDER = ["mainagent", "planner", "worker", "auto", "pentest", "reporter", "retester", "goals"];
 
@@ -517,7 +516,7 @@ function ToolMatrix({ tools, agentKeys, onOpen }: { tools: Tool[]; agentKeys: st
                 <div className="text-muted-foreground text-[12px] font-normal tabular-nums">{boundCount(k)}</div>
               </th>
             ))}
-            <th className="px-2 py-2 text-right font-medium">调用</th>
+            <th className="px-2 py-2 text-center font-medium">调用</th>
           </tr>
         </thead>
         <tbody>
@@ -626,9 +625,9 @@ function ToolErrorStatsCard({ stats }: { stats: ToolStat[] }) {
             <thead className="bg-muted/60 sticky top-0 z-10">
               <tr>
                 <th className="px-3 py-2 text-left font-medium">工具</th>
-                <th className="px-2 py-2 text-right font-medium">调用</th>
-                <th className="px-2 py-2 text-right font-medium">错误</th>
-                <th className="px-2 py-2 text-right font-medium">误调用率</th>
+                <th className="px-2 py-2 text-center font-medium">调用</th>
+                <th className="px-2 py-2 text-center font-medium">错误</th>
+                <th className="px-2 py-2 text-center font-medium">误调用率</th>
               </tr>
             </thead>
             <tbody>

@@ -284,6 +284,10 @@ build_target() {
     sync_launcher_to "$(dirname "$output")" "$goos"
   fi
   ok "编译完成：$output"
+  # 只保留最近 N 个编译版本（默认 3）；RAPIER_KEEP_BUILDS 可覆盖。
+  if [ -x "./scripts/prune-backups.sh" ]; then
+    ./scripts/prune-backups.sh || true
+  fi
 }
 
 write_checksums() {

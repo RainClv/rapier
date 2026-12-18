@@ -40,9 +40,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/RainClv/rapier/pkg/db"
-	"github.com/RainClv/rapier/internal/auditctx"
+	"github.com/RainClv/rapier/internal/corrctx"
 	actool "github.com/RainClv/rapier/internal/norma/tool"
+	"github.com/RainClv/rapier/pkg/db"
 )
 
 // domain HTTP 探测的响应体落盘阈值：超过则只回正文片段 + body_file 指针，正文落盘
@@ -334,10 +334,10 @@ func (t *ToolSet) execHTTP(ctx context.Context, in httpRequestIn) (httpRequestOu
 		// 不写死工具指纹：按任务从 UA 池稳定取一个（见 uapool.go）。
 		req.Header.Set("User-Agent", resolveUA(ctx, "", t.runEnv.UAPool))
 	}
-	// P1-1：带上审计关联头。MITM 代理会把它原样写进流量记录，孤儿对账据此
-	// 判断「服务端收到过请求、但工具侧没有对应调用」。调用方显式设了同名头
-	// 时不覆盖——那可能是被测目标自己的关联语义。
-	if corr := auditctx.CorrelationFrom(ctx); corr != "" && req.Header.Get("X-Rapier-Correlation") == "" {
+	// 带上关联头。MITM 代理原样写进流量记录，供出口守卫按任务判归属、
+	// 供证据绑定按意图锚定真实请求。调用方显式设了同名头时不覆盖——
+	// 那可能是被测目标自己的关联语义。
+	if corr := corrctx.CorrelationFrom(ctx); corr != "" && req.Header.Get("X-Rapier-Correlation") == "" {
 		req.Header.Set("X-Rapier-Correlation", corr)
 	}
 

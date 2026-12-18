@@ -38,11 +38,11 @@ func writeAuditReportError(w http.ResponseWriter, err error) {
 }
 
 type auditReportRequest struct {
-	Title        string  `json:"title"`
-	Content      string  `json:"content"`
-	Source       string  `json:"source"`
-	Status       string  `json:"status"`
-	CandidateIDs []int64 `json:"candidate_ids"`
+	Title        string   `json:"title"`
+	Content      string   `json:"content"`
+	Source       string   `json:"source"`
+	Status       string   `json:"status"`
+	CandidateIDs []int64  `json:"candidate_ids"`
 	Statuses     []string `json:"statuses"` // 仅生成接口用：纳入哪些候选状态
 }
 

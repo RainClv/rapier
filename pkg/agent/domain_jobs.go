@@ -63,6 +63,23 @@ func newJobID() string {
 	return fmt.Sprintf("job_%d", time.Now().UnixNano())
 }
 
+// validJobID 约束 job_id 只含 [A-Za-z0-9_-]：job_id 会拼进文件路径做磁盘恢复，
+// 含 "../" 或绝对路径时可越出工作目录读取任意 meta.json / stdout.log。
+func validJobID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // jobMetaFile 是作业的落盘元数据文件名。与 stdout.log/stderr.log 同目录，
 // 让 job_id 在进程重启后仍可从磁盘恢复——此前注册表是纯内存 sync.Map，
 // 服务一重启 job_id 全部失效，而 job_status/job_output 高频失败正源于此。
@@ -90,7 +107,7 @@ func persistJobMeta(st *jobState) {
 // 无法跨进程恢复），因此归一成 stopped 并注明；输出日志仍在磁盘，job_output
 // 照常可读。这消除「查到 running 却永远等不到结束」的僵尸状态。
 func restoreJob(id, workDir string) *jobState {
-	if id == "" {
+	if !validJobID(id) {
 		return nil
 	}
 	if workDir == "" {

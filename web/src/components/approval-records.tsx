@@ -106,15 +106,28 @@ function StatusBadge({ status }: { status: string }) {
   return <Badge variant={variant}>{labels[status] ?? status}</Badge>;
 }
 
+// 自治档位改写过模型裁决时，理由里带 [自治档位] 标记。单独标出来，
+// 否则「模型判 ask、档位降为 allow」和「模型直接 allow」在台账上长得一样，
+// 事后复盘会误以为模型宽松。
+function autonomyNote(reason?: string) {
+  const m = reason?.match(/\[自治档位\]\s*([a-z]+)\s*档[：:]\s*([^（(]+)/);
+  if (!m) return null;
+  return `${m[1]} 档 · ${m[2].trim()}`;
+}
+
 function MatchCell({ row, showReason = true }: { row: InterceptApprovalRow; showReason?: boolean }) {
   const reason = row.reason?.replace(/^\[模型\]\s*/, "");
+  const autonomy = autonomyNote(reason);
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {source(row) === "model" ? (
-        <Badge variant="outline">
-          <BotIcon />
-          模型判定
-        </Badge>
+        <span className="flex flex-wrap items-center gap-1">
+          <Badge variant="outline">
+            <BotIcon />
+            模型判定
+          </Badge>
+          {autonomy ? <Badge variant="secondary">自治档位 · {autonomy}</Badge> : null}
+        </span>
       ) : (
         <span className="truncate">{row.rule_name || "规则未记录或已删除"}</span>
       )}
