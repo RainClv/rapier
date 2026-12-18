@@ -47,6 +47,7 @@ type TaskDTO struct {
 	LastActivity        int64              `json:"last_activity_unix"` // unix seconds of the last activity (0 if none)
 	Paused              bool               `json:"paused"`
 	PauseReason         string             `json:"pause_reason,omitempty"` // paused_by_user | paused_by_llm_exhausted
+	TerminationReason   string             `json:"termination_reason,omitempty"`
 	Queued              bool               `json:"queued"`
 	Tokens              TokenTotalDTO      `json:"tokens"` // whole-task token consumption
 	GoalsTotal          int                `json:"goals_total"`
@@ -135,6 +136,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CompletedUnix:       lifecycle.CompletedAt,
 		Paused:              lifecycle.Paused,
 		PauseReason:         lifecycle.PauseReason,
+		TerminationReason:   lifecycle.TerminationReason,
 		Queued:              lifecycle.Queued,
 		LLMProfileID:        llmState.ProfileID,
 		LLMProfileIDs:       profileIDs,
@@ -626,7 +628,6 @@ type AgentDTO struct {
 	Enabled          bool   `json:"enabled"`
 	MaxTurns         int    `json:"max_turns"`
 	RunSecs          int    `json:"run_seconds"`
-	WebSearch        bool   `json:"web_search"`
 	InteractiveShell bool   `json:"interactive_shell"`
 	LLMProfileID     *int64 `json:"llm_profile_id"` // 绑定的 LLM 配置;null=跟随任务/全局
 	// P3 触发后处理策略(仅自定义 agent 有意义)。
@@ -650,7 +651,6 @@ func agentDTO(a *db.Agent) AgentDTO {
 		Enabled:            a.Enabled,
 		MaxTurns:           a.MaxTurns,
 		RunSecs:            a.RunSecs,
-		WebSearch:          a.WebSearch,
 		InteractiveShell:   a.InteractiveShell,
 		LLMProfileID:       a.LLMProfileID,
 		TriggerRunMode:     a.TriggerRunMode,

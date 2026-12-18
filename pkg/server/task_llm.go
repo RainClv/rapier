@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RainClv/rapier/pkg/agent"
-	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/internal/norma/llm"
 	"github.com/RainClv/rapier/internal/norma/transcript"
+	"github.com/RainClv/rapier/pkg/agent"
+	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/pkg/llmrec"
 )
 
@@ -625,13 +625,9 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetEvidenceReplay(newFindingReplaySource(s.m.pg, s.evidenceStore(), s.m.traffic))
 	wk.SetPatchStore(s.m.pg)      // P1-M3：补丁草案读写与验证结论写回
 	wk.SetCheckpointStore(s.m.pg) // v4 P1：串行链 checkpoint 续跑
-	// 后渗透：默认关闭（postex_enabled=false 时只注入 nil，工具返回「未启用」，
-	// 存量任务零变化）。开启时注入 db 账本与 G3 授权窗口结束时间。
-	// 这里给登记/收证能力：命令回显由 worker 收证，或经 C2 操作台下发后自动收证。
-	if s.m.pg.GetBool(settingPostexEnabled, false) {
-		wk.SetPostexStore(s.m.pg)
-		wk.SetPostexWindowEnd(func() int64 { return t.AuthzWindowEnd })
-	}
+	// 后渗透是系统能力：worker 始终拿到 db 账本与授权窗口，postex_enabled 不参与门控。
+	wk.SetPostexStore(s.m.pg)
+	wk.SetPostexWindowEnd(func() int64 { _, end := t.AuthzWindow(); return end })
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
 	wk.SetNonStreaming(workerRuntime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
 	wk.SetMaxTokens(workerRuntime.maxTokens)       // 同上,输出上限也跟随当前激活 profile
@@ -656,7 +652,6 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 			return taskAllowedLocalTargets(allow)
 		})
 	}
-	wk.SetWebSearch(s.webSearchFor("worker"))
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
 	pl.SetFindingRecorder(s.evidenceStore())
 	// 阶段自动推进：planner 派出高阶手法意图时把任务 workflow_phase 推进到对应阶段，
@@ -744,7 +739,6 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	pl.SetWebSearch(s.webSearchFor("planner"))
 	// cold-digest §7: 冷节点后台压缩。引擎经权威解析器实际驱动的就是这套 per-task planner
 	// (agentsForTask),Compactor 必须接在这里。走任务路由的 planner provider(§4:与 agent
 	// 同模型,随任务 LLM 链解析),压缩用 Complete 一次性生成 body。
@@ -775,7 +769,6 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetMaxTokens(mainRuntime.maxTokens)
 	main.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
 	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	main.SetWebSearch(s.webSearchFor("mainagent"))
 	main.SetSteerWork(s.engine.SteerWork) // steer_work：人对运行中 work 实时纠偏
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
@@ -920,7 +913,7 @@ func (s *Server) emitManualTaskLLMSwitch(t *Task, previousID, nextID *int64) db.
 	metadata, _ := json.Marshal(llmActivityMetadata{LLMTransition: llmTransitionAudit{
 		Mode: "manual", Reason: "用户手动切换任务 LLM", Previous: previous, Next: next,
 	}})
-	return s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "llm_switch", Summary: summary, Detail: summary, Metadata: metadata})
+	return s.engine.emitActivitySync(t, db.Activity{Worker: "system", Kind: "llm_switch", Summary: summary, Detail: summary, Metadata: metadata})
 }
 
 // taskCoverageGap 计算本任务的「覆盖缺口」（P5-2 续杯研判依据）。返回人类可读的缺口

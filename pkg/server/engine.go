@@ -12,12 +12,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/RainClv/rapier/internal/corrctx"
+	"github.com/RainClv/rapier/internal/norma/harness"
+	"github.com/RainClv/rapier/internal/norma/llm"
 	"github.com/RainClv/rapier/pkg/agent"
 	"github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/pkg/intercept"
-	"github.com/RainClv/rapier/internal/auditctx"
-	"github.com/RainClv/rapier/internal/norma/harness"
-	"github.com/RainClv/rapier/internal/norma/llm"
 	"github.com/RainClv/rapier/pkg/llmrec"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -98,6 +98,9 @@ type Engine struct {
 	debounce time.Duration
 
 	bc *Broadcaster // live activity pub/sub (SSE)
+	// sink 是活动流单写者（带本地 WAL）。nil 时 emitActivity 退化为同步直写，
+	// 供单测与未完成初始化的路径使用。
+	sink *activitySink
 
 	started  sync.Map // taskID -> bool, so Run is idempotent per task
 	lastAct  sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
@@ -109,6 +112,10 @@ type Engine struct {
 	// llmBroken 记录因永久性 LLM 故障（凭据无效/额度耗尽等）被熔断的任务：
 	// taskID -> *llmBreak。熔断期间不再发起新的 LLM 调用，配置修复或 TTL 到期后恢复。
 	llmBroken sync.Map
+	// llmFails 记录任务连续进入 LLM 熔断的次数（taskID -> *atomic.Int32），
+	// 用于把熔断自愈窗口按 5min→10min→20min→30min 逐级拉长，避免每 5 分钟
+	// 就重打一次已失效的供应商。任务任意一次正常 LLM 成功后清零。
+	llmFails sync.Map
 	// onLLMBreak 是熔断后的落库钩子：引擎本身不碰任务生命周期，由 Server 注入，
 	// 把「再调也是白调」的任务真正置为暂停（paused + pause_reason），
 	// 让 UI 显示已暂停、并释放它占用的并发槽。见 server/llm_pause.go。
@@ -470,13 +477,11 @@ func (e *Engine) ActiveLLMCalls(taskID string) int64 {
 func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix()) }
 
 func NewEngine(m *Manager) *Engine {
-	e := &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
+	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
 		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},
 		runtimes: map[string]*taskRuntime{},
 		prices:   &priceCache{ttl: 30 * time.Second}}
-	initGlobalGuard(m, e)
-	return e
 }
 
 // registerWork records the cancel for the work currently running intentID.
@@ -652,7 +657,7 @@ type steerHooks struct {
 	// 完全一致。它排在 exec_mode 之后、自保护之前，两者取交集。
 	workflowPhase db.WorkflowPhase
 	// authzWindowStart / authzWindowEnd 是任务级授权时间窗（G3），unix 秒，0=不限。
-	// 排在全局熔断之后、执行档位之前判：授权失效属于边界问题，优先级与熔断同级。
+	// 排在执行档位之前判：授权失效属于边界问题，优先级与执行边界同级。
 	authzWindowStart int64
 	authzWindowEnd   int64
 	// budget 是金额预算守门（见 budget.go）。nil = 未配置金额预算，行为与之前
@@ -810,12 +815,6 @@ func recordFactObserved(input []byte) bool {
 }
 
 func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
-	// P0-2 全局 Kill Switch：排在所有判定之前，fail-closed。守卫未初始化或
-	// 开关关闭时直接透传，存量调用点（含测试里的零值 steerHooks）行为不变。
-	if msg, blocked := globalGuardBeforeTool(name); blocked {
-		log.Printf("[%s] 全局熔断拦下工具 %s", h.label, name)
-		return true, msg, nil
-	}
 	// G3 授权时间窗：授权失效（未生效/已过期）时拦执行类工具、放行写回类工具。
 	// 0=不限；零值 steerHooks（旧调用点/测试）天然放行，行为不变。
 	if ok, reason := authzWindowAllows(h.authzWindowStart, h.authzWindowEnd, name, time.Now().Unix()); !ok {
@@ -842,29 +841,57 @@ func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (
 	// 所有 shell 类工具的兜底，两层口径同源、互为纵深。
 	if shellCommandTools[name] {
 		var in struct {
-			Command string `json:"command"`
+			Command string   `json:"command"`
+			Text    string   `json:"text"`
+			Paste   string   `json:"paste"`
+			Hex     []string `json:"hex"`
 		}
-		if json.Unmarshal(input, &in) == nil && in.Command != "" {
-			if v := shellSelfTargetVerdict(in.Command); v.Blocked {
-				log.Printf("[%s] 自保护拦下 %s: %s", h.label, name, v.Reason)
-				return true, "【自保护】" + v.Reason +
-					"\n（本次命令未执行。平台自身的管理 API 与流量代理永远不是测试目标；" +
-					"如需测试本地服务，请换一个与被测系统无关的本地靶场端口。）", nil
+		if json.Unmarshal(input, &in) == nil {
+			// shell_open / job_start / Bash 的载荷在 command 字段；shell_send 是向已开的
+			// PTY 送命令，载荷在 text/paste/hex（没有 command 字段）。交互 shell 里同样能
+			// `curl http://127.0.0.1:8091/...` 打平台自己，必须走同一道自保护。
+			// hex 是逐字节注入，必须解码后一并检查——否则把 curl ... 编成十六进制
+			// 就能绕过文本检查。
+			payloads := []string{in.Command, in.Text, in.Paste}
+			if len(in.Hex) > 0 {
+				var raw []byte
+				for _, h := range in.Hex {
+					h = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(h)), "0x")
+					if v, err := strconv.ParseUint(h, 16, 8); err == nil {
+						raw = append(raw, byte(v))
+					}
+				}
+				if len(raw) > 0 {
+					payloads = append(payloads, string(raw))
+				}
 			}
-			// 行为纪律：后台进程逃逸与跳过 TLS 校验。语义上不是"永不允许"，而是
-			// "换了正确通道就能做"——所以理由里必须给出替代（job_start / http_request）。
-			// 实测依据见 db/shell_hygiene.go 头部：nohup 起的爆破在停机后仍存活，
-			// curl -k 让流量绕开记录代理。
-			if v := shellHygieneVerdict(in.Command); v.Blocked {
-				log.Printf("[%s] 纪律拦下 %s: %s", h.label, name, v.Reason)
-				return true, "【工具纪律】" + v.Reason +
-					"\n（本次命令未执行。换上述通道重做即可，不需要绕过。）", nil
+			for _, payload := range payloads {
+				if payload == "" {
+					continue
+				}
+				if v := shellSelfTargetVerdict(payload); v.Blocked {
+					log.Printf("[%s] 自保护拦下 %s: %s", h.label, name, v.Reason)
+					return true, "【自保护】" + v.Reason +
+						"\n（本次命令未执行。平台自身的管理 API 与流量代理永远不是测试目标；" +
+						"如需测试本地服务，请换一个与被测系统无关的本地靶场端口。）", nil
+				}
+				// 行为纪律：后台进程逃逸与跳过 TLS 校验。语义上不是"永不允许"，而是
+				// "换了正确通道就能做"——所以理由里必须给出替代（job_start / http_request）。
+				// 实测依据见 db/shell_hygiene.go 头部：nohup 起的爆破在停机后仍存活，
+				// curl -k 让流量绕开记录代理。
+				if v := shellHygieneVerdict(payload); v.Blocked {
+					log.Printf("[%s] 纪律拦下 %s: %s", h.label, name, v.Reason)
+					return true, "【工具纪律】" + v.Reason +
+						"\n（本次命令未执行。换上述通道重做即可，不需要绕过。）", nil
+				}
 			}
 		}
 	}
-	if msg, ok := h.drain(); ok {
-		return true, "【规划者实时纠偏】" + msg +
-			"\n（这是规划者对本意图的即时指令；本次工具调用未执行，请据此调整下一步。若与你当前打算冲突，以此为准。）", nil
+	if h.drain != nil {
+		if msg, ok := h.drain(); ok {
+			return true, "【规划者实时纠偏】" + msg +
+				"\n（这是规划者对本意图的即时指令；本次工具调用未执行，请据此调整下一步。若与你当前打算冲突，以此为准。）", nil
+		}
 	}
 	// 预算到点：只放行写回类工具。挡在这里而不是只挡在 Stop 里，是因为 agent
 	// 只要一直有 tool_use，Stop 根本不会被调到——那正是最费资源的形状。
@@ -1010,122 +1037,6 @@ func (e *Engine) KillWork(intentID int64) error {
 // Broadcaster exposes the engine's live activity pub/sub (used by the SSE handler).
 func (e *Engine) Broadcaster() *Broadcaster { return e.bc }
 
-// emitActivity persists one captured step AND fans it out to live subscribers,
-// from a single point so storage and the SSE stream never diverge.
-func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
-	id, err := e.appendActivity(t, r)
-	if err != nil {
-		// NO LONGER SILENT: dropping a record breaks command↔result pairing in the
-		// trace — a tool_use whose tool_result was lost shows as "执行中" forever, and
-		// a lost 'result'/'round' record leaves the session with no summary ("无总结").
-		// Everything needed to分析根因 goes into ONE error-level line: reason class,
-		// summary preview, running drop count for this task, and — on the FK case — a
-		// live probe of WHY the parent exploration is unreachable.
-		n := e.bumpDrop(t.ID)
-		diag := ""
-		// On the FK-parent failure (23503) probe the live DB so the log records WHY the
-		// exploration is unreachable (row gone / wrong expID) instead of just that it is.
-		if isFKViolation(err) {
-			storeID := t.Store.ID()
-			if exists, refs, maxID, dErr := e.m.pg.ExplorationDiag(storeID); dErr != nil {
-				diag = fmt.Sprintf(" | FK诊断查询失败(store.expID=%d task.ExpID=%d): %v", storeID, t.ExpID, dErr)
-			} else {
-				diag = fmt.Sprintf(" | FK诊断: store.expID=%d task.ExpID=%d exploration存在=%v 引用它的task数=%d MAX(exploration.id)=%d",
-					storeID, t.ExpID, exists, refs, maxID)
-			}
-		}
-		log.Printf("[activity] task %s 丢弃活动记录(该任务累计第 %d 条) worker=%s kind=%s tool=%s tuid=%s reason=%s summary=%q: %v%s",
-			t.ID, n, r.Worker, r.Kind, r.Tool, r.ToolUseID, dropReason(err), preview(r.Summary, 80), err, diag)
-		e.touch(t.ID)
-		return r
-	}
-	r.ID = id
-	if r.CreatedAt.IsZero() {
-		r.CreatedAt = time.Now()
-	}
-	e.bc.Publish(t.ID, r)
-	e.touch(t.ID)
-	e.recordAuditActivity(t, r)
-	return r
-}
-
-// recordAuditRunStart 给每次 run 写一条链根（task 级关联号），用于把「这一轮
-// 什么时候、开了几个 worker」固定下来，断点续跑/重启后也有新的根可查。
-// 审计开关关闭时直接返回；失败只打日志。
-func (e *Engine) recordAuditRunStart(t *Task, workers int) {
-	if t == nil || e.m == nil || e.m.pg == nil {
-		return
-	}
-	detail, _ := json.Marshal(map[string]int{"workers": workers})
-	if err := e.m.pg.AppendAuditEvent(context.Background(), &db.AuditEvent{
-		TaskID:        t.ID,
-		CorrelationID: auditctx.ForIntent(t.ID, 0),
-		Kind:          db.AuditRunStart,
-		Detail:        string(detail),
-	}); err != nil {
-		log.Printf("[audit] task %s run_start 入链失败: %v", t.ID, err)
-	}
-}
-
-// recordAuditActivity 把一次工具调用/结果追加到审计链。只在 activity 落库成功后
-// 调用，避免出现「审计有记录、活动日志没有」的伪孤儿。审计失败只打日志，绝不
-// 影响 agent 运行（与 run_events 同为 best-effort）。
-func (e *Engine) recordAuditActivity(t *Task, r db.Activity) {
-	if t == nil || e.m == nil || e.m.pg == nil {
-		return
-	}
-	var intentID int64
-	if r.NodeID != nil {
-		intentID = *r.NodeID
-	}
-	ev := &db.AuditEvent{
-		TaskID:        t.ID,
-		IntentID:      intentID,
-		CorrelationID: auditctx.ForIntent(t.ID, intentID),
-		ToolCallID:    r.ToolUseID,
-	}
-	switch r.Kind {
-	case "tool_use":
-		ev.Kind = db.AuditToolCall
-	case "tool_result":
-		ev.Kind = db.AuditToolResult
-		ev.ResultHash = db.ResultHashFor([]byte(r.Detail))
-	default:
-		return
-	}
-	if detail, err := json.Marshal(map[string]string{
-		"tool": r.Tool, "worker": r.Worker, "summary": r.Summary,
-	}); err == nil {
-		ev.Detail = string(detail)
-	}
-	if err := e.m.pg.AppendAuditEvent(context.Background(), ev); err != nil {
-		log.Printf("[audit] task %s %s 入链失败: %v", t.ID, r.Kind, err)
-	}
-}
-
-// appendActivity persists one activity row, retrying briefly on write failure.
-// Concurrent planner + worker inserts into the same exploration's activity log
-// occasionally fail; a couple of quick retries recover most. Crucially, every
-// failure is now LOGGED (it used to be swallowed by an `if err == nil`), so the
-// underlying DB error is finally visible for diagnosis.
-func (e *Engine) appendActivity(t *Task, r db.Activity) (int64, error) {
-	var id int64
-	var err error
-	for attempt := 1; attempt <= 3; attempt++ {
-		if id, err = t.Store.AppendActivity(r); err == nil {
-			if attempt > 1 {
-				log.Printf("[activity] task %s 写入第 %d 次重试成功 (worker=%s kind=%s tool=%s)",
-					t.ID, attempt, r.Worker, r.Kind, r.Tool)
-			}
-			return id, nil
-		}
-		log.Printf("[activity] task %s 写入失败 (第 %d/3 次, worker=%s kind=%s tool=%s expID=%d): %v",
-			t.ID, attempt, r.Worker, r.Kind, r.Tool, t.Store.ID(), err)
-		time.Sleep(time.Duration(attempt) * 25 * time.Millisecond)
-	}
-	return 0, err
-}
-
 // SetReadiness wires the global "an LLM provider is configured" predicate (read by
 // Ready() / the llm_configured indicator). Called once at startup.
 func (e *Engine) SetReadiness(fn func() bool) { e.readiness = fn }
@@ -1200,7 +1111,6 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	if _, err := e.m.MarkTaskRunning(t.ID); err != nil {
 		log.Printf("[task] task %s 运行态标记失败: %v", t.ID, err)
 	}
-	e.recordAuditRunStart(t, workers)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	pool := e.poolFor(t.ID)
 	for i := 0; i < workers; i++ {
@@ -1242,6 +1152,13 @@ func (e *Engine) ResizeWorkers(taskID string, want int) (int, error) {
 	if !ok || t == nil {
 		return 0, nil
 	}
+	// Hold deleteMu for reading across lookup + resize + every wg.Add in
+	// spawnWorker. StopTask takes deleteMu.Lock to install the delete barrier
+	// before it cancels and Wait()s the runtime; without this read lock, a
+	// resize could Add(1) after StopTask had already returned from Wait(),
+	// reviving goroutines on a stopped/deleted task.
+	e.deleteMu.RLock()
+	defer e.deleteMu.RUnlock()
 	e.runtimeMu.Lock()
 	rt := e.runtimes[taskID]
 	e.runtimeMu.Unlock()
@@ -1372,7 +1289,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				}
 				// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
 				// pause/delete/超时收尾的状态转换。
-				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
+				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", db.TerminationGoallessFrontierDone); err != nil {
 					log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
 				} else if won {
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
@@ -1422,7 +1339,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 						log.Printf("[planner] task %s 预算事件落库失败: %v", t.ID, err)
 					}
 				}
-				if won, err := e.m.SetTaskStatusGuarded(t.ID, "timeout"); err != nil {
+				reason := db.TerminationBudgetExhausted
+				if guard != nil {
+					reason = db.TerminationBudgetExhausted + ":" + guard.reached()
+				}
+				if won, err := e.m.SetTaskStatusGuarded(t.ID, "timeout", reason); err != nil {
 					log.Printf("[planner] task %s 预算收尾落 timeout 失败: %v", t.ID, err)
 				} else if won {
 					e.cancelExec(t.ID, agent.AbortBudgetExhausted)
@@ -1433,6 +1354,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
 		e.EndLLMCall(t.ID)
+		if err == nil {
+			e.noteLLMProgress(t.ID)
+		}
 		// 瞬时 LLM 故障（如网关 200 流内 upstream_error、断流）→ 与 worker model_error
 		// 同口径退避重试。此前 planner 出错只打一行日志就返回，没有图变更就不会再触发，
 		// 任务卡在 created 直到 deadline（1h）才收尾——真实靶场测试里已观察到。
@@ -1467,7 +1391,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case met:
 			log.Printf("[planner] task %s 判定目标达成: %s", t.ID, reason)
 			// 所有目标达成 → 持久化任务状态为 done（前端 DTO 会优先展示该终态）。
-			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
+			if err := e.m.SetTaskStatusWithReason(t.ID, "done", db.TerminationGoalsMet); err != nil {
 				log.Printf("[planner] task %s 标记完成落库失败: %v", t.ID, err)
 			}
 			// 任务已判完成 → 立刻取消在跑的 worker：它们手头的意图跑出来也没意义了。
@@ -1575,7 +1499,13 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string, slot *wor
 // runIntent. Returns false when nothing was claimable. The pool worker loop is its
 // only caller.
 func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker) bool {
-	intent := e.claimNext(t, name)
+	intent, err := e.claimNext(t, name)
+	if err != nil {
+		// Log the real cause instead of silently idling; the caller's 800ms
+		// wait then also serves as the backoff for a transient DB fault.
+		log.Printf("[worker %s] task %s 领取意图失败: %v", name, t.ID, err)
+		return false
+	}
 	if intent == nil {
 		return false
 	}
@@ -1616,16 +1546,19 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	label := fmt.Sprintf("%s · #%d", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
-	// P1-1：一次意图一个关联 ID，贯通模型调用、工具调用、审批与出站请求。
-	// 审计开关关闭时下游写入直接返回，这里只多一个 ctx 值。
-	auditCorr := auditctx.ForIntent(t.ID, iid)
-	workCtx = auditctx.WithCorrelation(workCtx, auditCorr)
-	workCtx = auditctx.WithIntent(workCtx, iid)
+	// 一次意图一个关联 ID，供出站请求的 X-Rapier-Correlation 头携带，
+	// 让流量能按意图归属，供证据绑定按关联号锚定真实请求。
+	corr := corrctx.ForIntent(t.ID, iid)
+	workCtx = corrctx.WithCorrelation(workCtx, corr)
 	// 金额预算：预算关闭时 spend 为 nil，ctx 与 hooks 的装配都退化成原样。
 	spend := e.newTaskSpend(t.ID)
 	if spend != nil {
 		workCtx = llmrec.WithSpend(workCtx, spend)
 	}
+	// G3: take one consistent authz-window snapshot (start/end updated together
+	// under lifecycleMu) instead of two independent field reads that could straddle
+	// a live SetTaskAuthzWindow call.
+	authzStart, authzEnd := t.AuthzWindow()
 	// nudges 有意建在 model_error 重跑循环之外:空转续跑的上限是「这条意图」的总量，
 	// 重跑一轮不该把额度清零重来。
 	hooks := steerHooks{
@@ -1638,8 +1571,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		// V2.3.0：阶段随任务走，工具显式切换时同步更新内存态，worker 下一轮即生效。
 		workflowPhase: t.WorkflowPhase,
 		// G3：授权时间窗随任务走，unix 秒（0=不限），worker 每轮工具调用前判定。
-		authzWindowStart: t.AuthzWindowStart,
-		authzWindowEnd:   t.AuthzWindowEnd,
+		authzWindowStart: authzStart,
+		authzWindowEnd:   authzEnd,
 		// P6-4 idlestop：产出率检测，独立于空转续跑。阈值用常量(默认 3 轮零写回)，
 		// 与 Pojun 0.3.57 对齐；不复用空转续跑的「空响应重试次数」旋钮——那是「没动手」
 		// 的语义，这是「动手了但不落库」，两种病态不该共用一个开关。
@@ -1663,6 +1596,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
 	}
 	e.EndLLMCall(t.ID)
+	if err == nil {
+		e.noteLLMProgress(t.ID)
+	}
 	// model_error 收场 → 额外重跑几次（退避后再试）。仅在意图仍属本 work、任务
 	// 未暂停/未终止/未取消【且未进入收尾】时重试；否则让位给对应分支处理(收尾期不
 	// 再重试,避免退避挤占其他 worker 的优雅收尾窗口)。
@@ -1931,14 +1867,35 @@ func (e *Engine) SetTaskStalledHandler(fn func(*Task, int)) {
 	e.onTaskStalled = fn
 }
 
-func (e *Engine) claimNext(t *Task, name string) *db.Node {
-	fr, _ := t.Store.Frontier(20)
+// claimNext returns the claimed intent, or (nil, nil) when the frontier is
+// genuinely empty / all intents are held by other workers. A DB error is now
+// surfaced instead of being disguised as an empty frontier — previously a
+// transient DB fault made the worker spin at 800ms with no log, indistinguishable
+// from "no work", so outages were invisible and recovery was accidental.
+func (e *Engine) claimNext(t *Task, name string) (*db.Node, error) {
+	fr, err := t.Store.Frontier(20)
+	if err != nil {
+		return nil, fmt.Errorf("frontier: %w", err)
+	}
+	var lastErr error
 	for _, in := range fr {
-		if ok, _ := t.Store.ClaimIntent(in.ID, name); ok {
-			return in
+		ok, err := t.Store.ClaimIntent(in.ID, name)
+		if err != nil {
+			lastErr = err // one contended/broken claim must not abort the others
+			continue
+		}
+		if ok {
+			return in, nil
 		}
 	}
-	return nil
+	// A claim error with a non-empty frontier is worth surfacing: either every
+	// intent was contested (normal) or the DB rejected all claims (fault). We
+	// return the last error so the caller can log + back off; an empty frontier
+	// stays (nil, nil).
+	if lastErr != nil && len(fr) > 0 {
+		return nil, fmt.Errorf("claim intent: %w", lastErr)
+	}
+	return nil, nil
 }
 
 // recoverBareGraph 是 goalless 收尾前的空图保护：图里只有 origin fact、连一个
@@ -1962,8 +1919,17 @@ func (e *Engine) recoverBareGraph(t *Task) bool {
 	}
 	origin, oerr := t.Store.OriginFactID()
 	id, aerr := t.Store.AddGoal(map[string]any{"text": g}, "system")
-	if aerr == nil && oerr == nil && origin > 0 && id > 0 {
-		_ = t.Store.Link(origin, db.RelSpawns, id)
+	if aerr != nil || id <= 0 {
+		// The goal itself could not be persisted. Fall back to the normal
+		// settlement path instead of claiming a recovery that never happened —
+		// otherwise the task ends on an empty graph with no goal to resume.
+		log.Printf("[goalless] task %s: 兜底落 goal 失败(%v)，交回收尾路径", t.ID, aerr)
+		return false
+	}
+	if oerr == nil && origin > 0 {
+		if lerr := t.Store.Link(origin, db.RelSpawns, id); lerr != nil {
+			log.Printf("[goalless] task %s: goal 已落但关联 origin 失败(%v)，下一轮 planner 仍可见该 goal", t.ID, lerr)
+		}
 	}
 	log.Printf("[goalless] task %s: 图为空（目标拆解未落盘，多半是拆解中重启），兜底落原始 goal 恢复", t.ID)
 	e.touch(t.ID)

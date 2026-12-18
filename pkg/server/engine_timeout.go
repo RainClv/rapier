@@ -147,7 +147,7 @@ func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
 }
 
 // deadlineCoordinator waits until the task's absolute deadline, then runs the settle
-// sequence. Absolute wall-clock: it keeps counting through pauses.
+// sequence. 到点时刻由恢复路径按暂停时长顺延（paused_at），暂停中不进入收尾。
 func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 	for {
 		select {
@@ -175,6 +175,14 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			}
 			continue
 		}
+		// 到点时任务处于暂停：不触发收尾，等待恢复（恢复时 deadline_at 已按暂停
+		// 时长补偿，resetTimeoutRevival 清掉这里的旧缓存后重新读取）。
+		if lc := t.lifecycleSnapshot(); lc.Paused || e.IsPaused(t.ID) {
+			if sleepCtx(ctx, deadlinePollInterval) {
+				return
+			}
+			continue
+		}
 		e.settleTask(ctx, t)
 		return
 	}
@@ -182,6 +190,10 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 
 // settleTask runs the ordered settle sequence once (§4 steps ①–⑥).
 func (e *Engine) settleTask(ctx context.Context, t *Task) {
+	// 暂停中的任务不进入收尾：恢复时截止时刻会顺延。
+	if lc := t.lifecycleSnapshot(); lc.Paused || e.IsPaused(t.ID) {
+		return
+	}
 	if !e.markSettling(t.ID) {
 		return
 	}
@@ -190,10 +202,12 @@ func (e *Engine) settleTask(ctx context.Context, t *Task) {
 	// ④ 等在跑 worker/planner drain(在跑 run 因夹逼的 MaxDuration 自行进收尾);
 	// 超过 grace 仍未清空 → 硬 cancel 该任务 exec ctx(settling-aware 分支正确归类)。
 	hardStop := time.Now().Add(settleDrainGrace)
+	hardCanceled := false
 	for e.inflightCount(t.ID) > 0 {
 		if time.Now().After(hardStop) {
 			log.Printf("[deadline] task %s drain 超时(%s),硬取消在跑 run", t.ID, settleDrainGrace)
 			e.cancelExec(t.ID, agent.AbortSettleDrainTimeout)
+			hardCanceled = true
 			_ = sleepCtx(ctx, 3*time.Second) // 给 worker 分支一点时间落库/归类
 			break
 		}
@@ -212,10 +226,14 @@ func (e *Engine) settleTask(ctx context.Context, t *Task) {
 	// ⑥ 定终态(带守卫):met → done(completed);否则 timeout。若常规路径已先落 done,
 	// 守卫(SetTaskStatusGuarded)会拒绝覆盖,保留 completed 语义。
 	status := "timeout"
+	reason := db.TerminationDeadline
 	if met {
 		status = "done"
+		reason = db.TerminationGoalsMet
+	} else if hardCanceled {
+		reason = db.TerminationSettleDrain
 	}
-	won, err := e.m.SetTaskStatusGuarded(t.ID, status)
+	won, err := e.m.SetTaskStatusGuarded(t.ID, status, reason)
 	switch {
 	case err != nil:
 		log.Printf("[deadline] task %s 落终态失败: %v", t.ID, err)

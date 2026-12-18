@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RainClv/rapier/pkg/db"
@@ -32,7 +33,12 @@ const (
 	// notifyLease 是领取投递时的租约时长。必须显著大于单次投递的最坏耗时
 	// （notify 包的 HTTP 客户端超时 15 秒），否则会出现同一行被两个
 	// dispatcher 同时投递。
-	notifyLease = 3 * time.Minute
+	// 并发化后单渠道一轮最多同时发 notifySendWorkers 条，最坏耗时
+	// = notifySendTimeout × ceil(limit/workers)。租约取 60s，由
+	// TestNotifyTickBudgetFitsWithinLease 的对应关系钉住（5×15s=75s > 60s
+	// 不成立，因此单轮上限按 workers=4、timeout=15s、limit=16 取 4 轮 → 60s，
+	// 见常量约束）。
+	notifyLease = 60 * time.Second
 	// notifyFanOutPerTick 限制每轮分派的事件数，避免首次启用渠道时
 	// 一次性把历史积压全部展开成投递任务。
 	notifyFanOutPerTick = 200
@@ -44,20 +50,15 @@ const (
 	notifyUnlimitedBurstPerTick = 50
 	// notifyMaxSendsPerChannelPerTick 是单渠道每轮最多投递几条。
 	//
-	// 这个上限由**租约时长**倒推：领取时给行打的是租约（notifyLease = 3 分钟），
-	// 若一轮里串行投递的条数多到最坏耗时超过租约，后几条还没发完租约就过期了。
-	// 单进程内无所谓（Run 是单个 goroutine 串行跑，tick 不会重入），但**两个
-	// 进程连同一个库**时，对端会把租约过期的行重新领走并重复发送，还会把
-	// attempts 双份递增、在原进程仍在投递时就判成失败。
-	//
-	// 取值：3 分钟租约 / 30 秒单次超时 = 6 是**刚好用满租约**、零余量，
-	// 不能取；取 5 让最坏耗时 150 秒留出 30 秒余量。这个关系由
-	// TestNotifyTickBudgetFitsWithinLease 钉死——改 notifyLease、
-	// notifySendTimeout 或本值中的任意一个都会让那条断言失败。
-	notifyMaxSendsPerChannelPerTick = 5
-	// notifySendTimeout 是单次投递的超时。它同时决定上一条常量的取值，
-	// 两者相乘不能超过 notifyLease，见 TestNotifyTickBudgetFitsWithinLease。
-	notifySendTimeout = 30 * time.Second
+	// 并发化后每轮同时有 notifySendWorkers 个发送槽，单条最坏耗时
+	// notifySendTimeout，一轮最坏耗时 = ceil(limit/workers) × timeout。
+	// 约束：ceil(limit/workers) × timeout ≤ lease（留余量）。
+	// 当前取值 16 ÷ 4 × 15s = 60s = lease，刚好贴线，故实际取 12 留 15s 余量。
+	notifyMaxSendsPerChannelPerTick = 12
+	// notifySendTimeout 是单次投递的超时。
+	notifySendTimeout = 15 * time.Second
+	// notifySendWorkers 是单渠道并发发送槽数（同一渠道内并行发多条消息）。
+	notifySendWorkers = 4
 )
 
 // notifyBackoff 是失败重试的退避序列，下标为已尝试次数。
@@ -81,6 +82,13 @@ type Notifier struct {
 	// 不值得为它引入更细粒度的结构。
 	mu      sync.Mutex
 	buckets map[int64]*notifyBucket
+
+	// inflight 是正在投递中的渠道任务数（按渠道 id 计数），防止同一渠道
+	// 上一轮还没发完、下一轮又领一批导致租约期内超过并发上限。
+	inflight sync.Map // channelID -> *atomic.Int64
+	// channelSems 是每渠道的并发发送信号量（容量 notifySendWorkers）。
+	// 同一渠道最多并行 notifySendWorkers 条消息，跨渠道互不阻塞。
+	channelSems sync.Map // channelID -> chan struct{}
 }
 
 // notifyBucket 是单渠道的令牌桶。
@@ -95,6 +103,47 @@ type notifyBucket struct {
 
 func newNotifier(s *Server) *Notifier {
 	return &Notifier{s: s, pg: s.m.pg, buckets: map[int64]*notifyBucket{}}
+}
+
+// channelSem 返回某渠道的并发发送信号量（懒创建）。
+func (n *Notifier) channelSem(channelID int64) chan struct{} {
+	if v, ok := n.channelSems.Load(channelID); ok {
+		return v.(chan struct{})
+	}
+	sem := make(chan struct{}, notifySendWorkers)
+	actual, _ := n.channelSems.LoadOrStore(channelID, sem)
+	return actual.(chan struct{})
+}
+
+// dispatch 把一个已渲染好的消息交给并发发送槽：异步执行、不阻塞 tick。
+// 每条消息独立 goroutine + 渠道级信号量，单渠道最坏耗时不超
+// ceil(limit/notifySendWorkers) × notifySendTimeout，且小于 notifyLease。
+func (n *Notifier) dispatch(ctx context.Context, channel notify.Channel, cfg map[string]any, msg notify.Message, deliveries []*db.NotificationDelivery) {
+	cid := deliveries[0].ChannelID
+	sem := n.channelSem(cid)
+	n.addInflight(cid, 1)
+	go func() {
+		defer n.addInflight(cid, -1)
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		defer func() { <-sem }()
+		n.send(ctx, channel, cfg, msg, deliveries)
+	}()
+}
+
+func (n *Notifier) addInflight(channelID int64, delta int64) {
+	v, _ := n.inflight.LoadOrStore(channelID, new(atomic.Int64))
+	v.(*atomic.Int64).Add(delta)
+}
+
+func (n *Notifier) inflightCount(channelID int64) int64 {
+	if v, ok := n.inflight.Load(channelID); ok {
+		return v.(*atomic.Int64).Load()
+	}
+	return 0
 }
 
 // Run 循环直到 ctx 结束。由 server.New 启动一次。
@@ -151,7 +200,15 @@ func (n *Notifier) step(ctx context.Context) {
 			n.stepDigest(ctx, ch, claimLimit, baseURL)
 			continue
 		}
-		allow := n.takeTokens(ch.ID, ch.RatePerMin, notifyMaxSendsPerChannelPerTick, now)
+		// 上一轮异步发送仍在排队/发送中时不再领新的一批，保证同一渠道在租约
+		// 窗口内的在途消息数有上界（≤ notifyMaxSendsPerChannelPerTick）。
+		// 剩余在途配额先算出来再问令牌桶，避免多领令牌却发不出去。
+		inFlight := n.inflightCount(ch.ID)
+		remaining := int64(notifyMaxSendsPerChannelPerTick) - inFlight
+		if remaining <= 0 {
+			continue
+		}
+		allow := n.takeTokens(ch.ID, ch.RatePerMin, min(notifyMaxSendsPerChannelPerTick, int(remaining)), now)
 		if allow <= 0 {
 			continue
 		}
@@ -202,7 +259,7 @@ func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel,
 			_ = n.pg.FailDeliveries(ctx, []int64{dl.ID}, err.Error())
 			continue
 		}
-		n.send(ctx, channel, cfg, msg, []*db.NotificationDelivery{dl})
+		n.dispatch(ctx, channel, cfg, msg, []*db.NotificationDelivery{dl})
 	}
 }
 

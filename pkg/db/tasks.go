@@ -25,6 +25,10 @@ type Task struct {
 	// PauseReason 区分暂停来源：用户显式暂停是粘性的；llm_exhausted 是系统因
 	// 额度/凭据耗尽自动暂停，通道恢复后可以自动继续。见 PauseReason* 常量。
 	PauseReason  string     `json:"pause_reason,omitempty"`
+	// PausedAt 是进入暂停的时刻；恢复时按 now()-paused_at 补偿 deadline_at。
+	PausedAt *time.Time `json:"paused_at,omitempty"`
+	// TerminationReason 是进入终态的结构化原因（goals_met/timeout_deadline/...）。
+	TerminationReason string `json:"termination_reason,omitempty"`
 	Queued       bool       `json:"queued"`
 	QueuedAt     *time.Time `json:"queued_at,omitempty"`
 	QueueMode    string     `json:"queue_mode,omitempty"`
@@ -387,11 +391,11 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, COALESCE(pause_reason,''), COALESCE(worker_count,0), COALESCE(exec_mode,'full'), COALESCE(workflow_phase,''), COALESCE(objective_mode,'reach'), frontier_converged_at, authz_window_start, authz_window_end`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, COALESCE(pause_reason,''), paused_at, COALESCE(termination_reason,''), COALESCE(worker_count,0), COALESCE(exec_mode,'full'), COALESCE(workflow_phase,''), COALESCE(objective_mode,'reach'), frontier_converged_at, authz_window_start, authz_window_end`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &t.PauseReason, &t.WorkerCount, &t.ExecMode, &t.WorkflowPhase, &t.ObjectiveMode, &t.FrontierConvergedAt, &t.AuthzWindowStart, &t.AuthzWindowEnd); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &t.PauseReason, &t.PausedAt, &t.TerminationReason, &t.WorkerCount, &t.ExecMode, &t.WorkflowPhase, &t.ObjectiveMode, &t.FrontierConvergedAt, &t.AuthzWindowStart, &t.AuthzWindowEnd); err != nil {
 		return nil, err
 	}
 	t.Pinned = t.PinnedAt != nil
@@ -530,7 +534,13 @@ func (d *DB) SetPause(id int64, paused bool, reason string) error {
 	if !paused {
 		reason = ""
 	}
-	_, err := d.Exec(`UPDATE tasks SET paused=$1, pause_reason=$2 WHERE id=$3`, paused, reason, id)
+	_, err := d.Exec(`UPDATE tasks SET
+	paused=$1,
+	pause_reason=$2,
+	deadline_at=CASE WHEN NOT $1 AND paused AND paused_at IS NOT NULL AND deadline_at IS NOT NULL
+		THEN deadline_at + (now() - paused_at) ELSE deadline_at END,
+	paused_at=CASE WHEN $1 THEN now() ELSE NULL END
+WHERE id=$3`, paused, reason, id)
 	return err
 }
 
@@ -576,11 +586,31 @@ func (d *DB) SetQueued(id int64, queued bool) error {
 // stable); moving back to a non-terminal state clears it, so a re-run has no stale
 // finish time.
 func (d *DB) SetStatus(id int64, status string) error {
+	return d.SetStatusWithReason(id, status, "")
+}
+
+// TerminationReason* 是任务进入终态的结构化原因，写入 tasks.termination_reason。
+// 非终态转换时清空。空字符串表示历史/未归类。
+const (
+	TerminationGoalsMet             = "goals_met"
+	TerminationGoallessFrontierDone = "goalless_frontier_drained"
+	TerminationDeadline             = "timeout_deadline"
+	TerminationBudgetExhausted      = "budget_exhausted"
+	TerminationSettleDrain          = "settle_drain_hard_cancel"
+	TerminationLLMPermanent         = "llm_permanent_failure"
+)
+
+// SetStatusWithReason 写状态并在终态时记录结构化原因；非终态清空原因。
+func (d *DB) SetStatusWithReason(id int64, status, reason string) error {
+	if !IsTerminal(status) {
+		reason = ""
+	}
 	_, err := d.Exec(`
 UPDATE tasks
    SET status = $1,
+       termination_reason = $3,
        completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END
- WHERE id = $2`, status, id)
+ WHERE id = $2`, status, id, reason)
 	return err
 }
 
@@ -601,6 +631,7 @@ func (d *DB) SetStatusToRunning(id int64) (bool, error) {
 	res, err := d.Exec(`
 UPDATE tasks
    SET status = 'running',
+       termination_reason = '',
        completed_at = NULL
  WHERE id = $1 AND status <> 'running'`, id)
 	if err != nil {
@@ -614,12 +645,17 @@ UPDATE tasks
 // terminal, so a completed↔timeout race resolves to the first writer (won=true).
 // Returns won=false (no error) when another terminal status already stuck — the
 // caller then leaves it alone. Non-terminal transitions / re-run still use SetStatus.
-func (d *DB) SetTerminalStatusGuarded(id int64, status string) (won bool, err error) {
+func (d *DB) SetTerminalStatusGuarded(id int64, status string, reason ...string) (won bool, err error) {
+	tr := ""
+	if len(reason) > 0 {
+		tr = reason[0]
+	}
 	res, err := d.Exec(`
 UPDATE tasks
    SET status = $1,
+       termination_reason = $3,
        completed_at = COALESCE(completed_at, now())
- WHERE id = $2 AND status NOT IN ('done','failed','timeout')`, status, id)
+ WHERE id = $2 AND status NOT IN ('done','failed','timeout')`, status, id, tr)
 	if err != nil {
 		return false, err
 	}

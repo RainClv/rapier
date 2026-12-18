@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/RainClv/rapier/internal/norma/llm"
-	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/internal/norma/transcript"
 	"github.com/RainClv/rapier/pkg/agent"
 	"github.com/RainClv/rapier/pkg/c2server"
@@ -282,6 +281,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		archiveState:   archiveState{archiveWake: make(chan struct{}, 1)},
 		reportState:    reportState{reportRegen: map[int64]int64{}},
 	}
+	// 活动流单写者：把 planner/worker 的并发活动写入收敛到一条队列，失败落
+	// data/activity_wal 由后台重放，drop 计数落 run_events 持久化。
+	s.engine.sink = newActivitySink(s.engine, filepath.Join(dataDir, "activity_wal"))
 	// 资产树增量复用：终态回写钩子（把本轮资产树拍成分枝快照）。
 	if m != nil {
 		m.SetTerminalBaselineHook(s.terminalAssetBranchCommit)
@@ -292,10 +294,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		func(plain string) (string, error) { return sealString(skey, plain) },
 		func(stored string) (string, error) { return openString(skey, stored) },
 	)
-	// WebSearch 密钥在 Manager 内存/库中以密文保存，注入同一把主密钥供按需解密。
-	if m != nil {
-		m.secretKey = skey
-	}
 	s.initSideQuestions()
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
@@ -424,6 +422,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.restoreTaskRuntimes()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
+	s.syncGrowthDefinitions() // 成长形态定义与库内候选/规则对齐（修过正则后必须同步）
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
 	s.wireInterceptRiskTier() // 风险分级:只让会改状态的工具走模型兜底，只读调用零成本放行
 	s.wireInterceptTrace()    // 执行轮廓:给兜底裁决补最近步骤/授权范围/已命中规则
@@ -575,16 +574,6 @@ func (s *Server) reapplyActiveProfile() {
 	log.Printf("[engine] LLM reapplied from active profile: %s / %s", cfg.Provider(), cfg.Model)
 }
 
-// webSearchFor gates the global web-search opts (backend/key) by an agent's own
-// web_search flag: the backend/key come from the global config, each agent decides on/off.
-func (s *Server) webSearchFor(key string) agent.WebSearchOpts {
-	o := s.m.WebSearchOpts()
-	if a, err := s.m.pg.GetAgentByKey(key); err != nil || a == nil || !a.WebSearch {
-		o.Enabled = false
-	}
-	return o
-}
-
 // nonStreamingResolver returns a resolver capturing a profile's streaming choice.
 // The agents read it per run; a profile change rebuilds the agents (applyLLM),
 // so the captured value is always the one in effect for this build.
@@ -643,12 +632,10 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	// chatAgentForProfile). The main-agent has no global instance: each task builds its
 	// own via agentsForTask (task-routed), so nothing is constructed for it here.
 	s.cfgMu.Lock()
-	// chat agent serves MANY custom agents by key → it holds the GLOBAL opts
-	// (backend/key) and gates Enabled per-conversation-agent at Chat time. 对话始终用激活配置。
+	// chat agent serves MANY custom agents by key, each bound to the active LLM profile. 对话始终用激活配置。
 	s.chatAgent = agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, win) // chat page runner
 	s.wireChatDomainTools(s.chatAgent)
 	s.chatAgent.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	s.chatAgent.SetWebSearch(s.m.WebSearchOpts())
 	s.chatAgent.SetGuard(s.chatGuard())
 	s.chatAgent.SetNonStreaming(nonStreamingResolver(cfg))
 	s.chatAgent.SetMaxTokens(maxTokensResolver(cfg))
@@ -808,7 +795,6 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
 	s.wireChatDomainTools(ca)
 	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	ca.SetWebSearch(s.m.WebSearchOpts())
 	ca.SetGuard(s.chatGuard())
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
 	ca.SetMaxTokens(maxTokensResolver(cfg))
@@ -862,7 +848,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerTaskRoutes(mux)
 	s.registerAssetRoutes(mux)
 	s.registerReportAndAuditRoutes(mux)
-	s.registerGuardAndNotifyRoutes(mux)
+	s.registerOpsRoutes(mux)
 	s.registerAdminRoutes(mux)
 	s.registerC2Routes(mux)          // C2 管理 API（JWT 保护）
 	s.registerGovernanceRoutes(mux)  // 治理 API（JWT 保护）
@@ -876,7 +862,7 @@ func (s *Server) Handler() http.Handler {
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(mux))
+	api := limitAPIBody(cors(s.requireAuth(mux)))
 	root := http.NewServeMux()
 	// C2 beacon 端点：在 JWT 之外，用 C2 自己的 token 认证（implant 没有平台 JWT）。
 	root.Handle("/c2/", s.c2.Handler())
@@ -886,6 +872,31 @@ func (s *Server) Handler() http.Handler {
 	// Next.js 静态导出自带内联启动脚本；HSTS 只在 HTTPS 请求上加，避免本地
 	// http 靶场被浏览器强制升级。
 	return securityHeaders(root)
+}
+
+// defaultAPIBodyLimit 是 JSON API 请求体的统一上限。绝大多数 handler 通过
+// decode()/json.NewDecoder 直接读 r.Body 且未设限，恶意客户端可发送超大请求体
+// 把内存打满；这里在中间件层统一收口。上传类端点自行用 MaxBytesReader 设更大
+// 上限，在 bodyLimitExempt 里豁免。
+const defaultAPIBodyLimit = 8 << 20 // 8 MiB
+
+// bodyLimitExempt 列出自行管理请求体上限的上传端点。
+func bodyLimitExempt(path string) bool {
+	switch path {
+	case "/api/workspace/upload", "/api/chat/upload", "/api/skills/upload":
+		return true
+	}
+	return strings.HasSuffix(path, "/shot")
+}
+
+// limitAPIBody 给 /api/ 请求体套统一上限（fail-closed：超限返回 413）。
+func limitAPIBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && !bodyLimitExempt(r.URL.Path) {
+			r.Body = http.MaxBytesReader(w, r.Body, defaultAPIBodyLimit)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // securityHeaders 给所有响应加基线安全头。承载 JWT 与 C2 管理界面的 Web 应用
@@ -933,6 +944,8 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/logs", s.getLogs)
 	mux.HandleFunc("GET /api/logs/history", s.getLogsHistory)
 	mux.HandleFunc("GET /api/logs/stream", s.streamLogs)
+	mux.HandleFunc("POST /api/logs/delete", s.deleteLogs)
+	mux.HandleFunc("POST /api/logs/clear", s.clearLogs)
 
 	// 页面一键更新。走的是默认的 JWT 鉴权（auth.go 只放行 /api/auth/* 和
 	// /api/health），所以这几个改动程序自身的接口天然需要登录。
@@ -987,7 +1000,7 @@ func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/task-archives/delete/batch", s.deleteTaskArchivesBatch)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage", s.taskCoverage)
 	mux.HandleFunc("GET /api/tasks/{id}/frontier", s.taskFrontierView) // 控制平面人类投影（coverage 模式）
-	// 后渗透账本（默认关闭，未启用时返回空/零值，存量任务零变化）。
+	// 后渗透账本（默认开启；显式关闭时返回空/零值）。
 	mux.HandleFunc("GET /api/tasks/{id}/postex", s.taskPostexSummary)
 	mux.HandleFunc("GET /api/tasks/{id}/postex/sessions", s.taskPostexSessions)
 	mux.HandleFunc("GET /api/tasks/{id}/postex/credentials", s.taskPostexCredentials)
@@ -1141,10 +1154,6 @@ func (s *Server) registerReportAndAuditRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/audit-reports/{rid}", s.updateAuditReport)
 	mux.HandleFunc("DELETE /api/audit-reports/{rid}", s.deleteAuditReport)
 	mux.HandleFunc("GET /api/audit-reports/{rid}/export", s.auditReportExport)
-	// P1-1 审计关联链：按任务查看、校验哈希链、孤儿请求对账。只读，不提供删除。
-	mux.HandleFunc("GET /api/audit/chain", s.getAuditChain)
-	mux.HandleFunc("GET /api/audit/verify", s.verifyAuditChain)
-	mux.HandleFunc("GET /api/audit/orphans", s.getAuditOrphans)
 	mux.HandleFunc("GET /api/traffic", s.getTraffic)
 	mux.HandleFunc("GET /api/traffic/hosts", s.getTrafficHosts)
 	mux.HandleFunc("DELETE /api/traffic", s.deleteTraffic)
@@ -1163,14 +1172,10 @@ func (s *Server) registerReportAndAuditRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 }
 
-// registerGuardAndNotifyRoutes 注册一组相关路由；从 Handler 拆出以降低单函数长度，行为不变。
-func (s *Server) registerGuardAndNotifyRoutes(mux *http.ServeMux) {
-	// P0-2 全局 Kill Switch：熔断是持久状态，需独立的查看 / 触发 / 解除入口，
-	// 不能混进 settings 的键值 patch（解除会同时清零计数，语义完全不同）。
-	mux.HandleFunc("GET /api/global-guard", s.getGlobalGuard)
-	mux.HandleFunc("POST /api/global-guard/trip", s.tripGlobalGuard)
-	mux.HandleFunc("POST /api/global-guard/reset", s.resetGlobalGuard)
-	// 存储保留窗口：查看当前窗口与上次清理结果，或立刻跑一轮（自动循环 6 小时一次）。
+// registerOpsRoutes 注册运维类路由（存储 GC、定价、通知、报告、聊天）；从
+// Handler 拆出以降低单函数长度，行为不变。
+func (s *Server) registerOpsRoutes(mux *http.ServeMux) {
+	// 存储保留窗口：查看当前窗口、上次清理结果，或立刻跑一轮（自动循环 6 小时一次，忙时 1 小时、闲时 12 小时）。
 	mux.HandleFunc("GET /api/storage/gc", s.pgStorageGCView)
 	mux.HandleFunc("POST /api/storage/gc/sweep", s.pgStorageGCSweep)
 	// 模型定价表（按金额早停用）。独立成组而不是塞进扁平 settings：一行一个模型，
@@ -1188,14 +1193,12 @@ func (s *Server) registerGuardAndNotifyRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/notify/channels/{id}/test", s.notifyTestChannel)
 	mux.HandleFunc("GET /api/notify/deliveries", s.notifyListDeliveries)
 	mux.HandleFunc("POST /api/notify/deliveries/{id}/retry", s.notifyRetryDelivery)
-	mux.HandleFunc("POST /api/settings/web-search/test", s.testWebSearch)
 	mux.HandleFunc("GET /api/report", s.getReport)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
 	mux.HandleFunc("POST /api/chat", s.chat)
 	mux.HandleFunc("POST /api/chat/upload", s.chatUpload) // 方式1 文件上传:落到会话/任务工作目录 uploads/
 	mux.HandleFunc("GET /api/tasks/{id}/chat/status", s.taskChatStatus)
 	mux.HandleFunc("POST /api/tasks/{id}/chat/stop", s.stopChat)
-
 }
 
 // registerAdminRoutes 注册一组相关路由；从 Handler 拆出以降低单函数长度，行为不变。
@@ -1296,14 +1299,12 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/intercept/rules/{id}", s.interceptUpdateRule)
 	mux.HandleFunc("DELETE /api/intercept/rules/{id}", s.interceptDeleteRule)
 	mux.HandleFunc("POST /api/intercept/rules/{id}/toggle", s.interceptToggleRule)
-	mux.HandleFunc("GET /api/intercept/rule-changes", s.interceptRuleChanges) // 规则变更审计链（只读）
+	mux.HandleFunc("POST /api/intercept/rules/hits/reset", s.interceptResetRuleHits) // 清零规则命中计数
+	mux.HandleFunc("GET /api/intercept/rule-changes", s.interceptRuleChanges)        // 规则变更审计链（只读）
 	// 统一治理链（只读）：事件列表 / 因果展开 / 验链状态
 	mux.HandleFunc("GET /api/governance/events", s.governanceEvents)
 	mux.HandleFunc("GET /api/governance/causality/{id}", s.governanceCausality)
 	mux.HandleFunc("GET /api/governance/verify", s.governanceVerify)
-	mux.HandleFunc("GET /api/governance/rules/baseline", s.governanceRuleBaseline)
-	mux.HandleFunc("POST /api/governance/rules/baseline", s.governanceRuleBaseline)
-	mux.HandleFunc("GET /api/governance/rules/versions", s.governanceRuleVersions)
 
 	// 资产拦截规则管理（全局黑名单：域名/IP/URL/CIDR）
 	mux.HandleFunc("GET /api/asset-intercept/rules", s.assetInterceptListRules)
@@ -1324,8 +1325,11 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/intercept/tool-config", s.interceptSetToolConfig)
 	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
-	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage)         // 兜底审批累计 token 用量
-	mux.HandleFunc("DELETE /api/intercept/judge/usage", s.interceptResetJudgeUsage) // 清空兜底审批消耗记录
+	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage)              // 兜底审批累计 token 用量
+	mux.HandleFunc("DELETE /api/intercept/judge/usage", s.interceptResetJudgeUsage)      // 清空兜底审批消耗记录
+	mux.HandleFunc("GET /api/intercept/judge/insights", s.interceptJudgeInsights)        // 兜底决策与延迟/缓存诊断
+	mux.HandleFunc("GET /api/intercept/growth", s.interceptGrowth)                       // 审批规则成长性：候选形态与摘要
+	mux.HandleFunc("POST /api/intercept/growth/{shape}/action", s.interceptGrowthAction) // 人工处置候选形态
 
 }
 
@@ -3455,6 +3459,67 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items, "has_more": len(rows) == limit})
 }
 
+// deleteLogs removes selected log rows from both the DB and the in-memory ring.
+// Body: {"db_ids":[123,124,...]}. Returns {"deleted": n}.
+func (s *Server) deleteLogs(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DBIDs []int64 `json:"db_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	// Dedup ids — a UI may send duplicates across pages.
+	idset := make(map[int64]bool, len(req.DBIDs))
+	ids := make([]int64, 0, len(req.DBIDs))
+	for _, id := range req.DBIDs {
+		if id <= 0 || idset[id] {
+			continue
+		}
+		idset[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		writeJSON(w, 200, map[string]any{"deleted": 0})
+		return
+	}
+	var deleted int64
+	if s.m.pg != nil {
+		n, err := s.m.pg.DeleteLogs(ids)
+		if err != nil {
+			writeErr(w, 500, "db: "+err.Error())
+			return
+		}
+		deleted = n
+	}
+	ringRemoved := logSink.removeByDBID(idset)
+	if deleted == 0 {
+		deleted = int64(ringRemoved)
+	}
+	writeJSON(w, 200, map[string]any{"deleted": deleted})
+}
+
+// clearLogs removes every persisted log row and clears the in-memory ring.
+// Returns {"cleared": n} using the larger of DB/ring counts as the user-facing
+// number (the ring may hold unpersisted entries, and vice versa after restart).
+func (s *Server) clearLogs(w http.ResponseWriter, r *http.Request) {
+	var dbDeleted int64
+	if s.m.pg != nil {
+		n, err := s.m.pg.ClearLogs()
+		if err != nil {
+			writeErr(w, 500, "db: "+err.Error())
+			return
+		}
+		dbDeleted = n
+	}
+	ringRemoved := logSink.clear()
+	cleared := dbDeleted
+	if int64(ringRemoved) > cleared {
+		cleared = int64(ringRemoved)
+	}
+	writeJSON(w, 200, map[string]any{"cleared": cleared})
+}
+
 // streamLogs is the live SSE tail of the backend log: replays history after
 // ?since=<seq>, then pushes each new line.
 func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
@@ -3807,15 +3872,12 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// getSettings returns the runtime app settings the UI toggles. The Brave API key
-// is returned as a boolean presence flag (brave_key_set), never the value itself,
-// so the UI can show "configured" without echoing the secret back.
+// getSettings returns the runtime app settings the UI toggles.
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.settingsPayload())
 }
 
 func (s *Server) settingsPayload() map[string]any {
-	on, backend, braveKey, tavilyKey, proxy := s.m.WebSearch()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
 	concOn, concLimit := s.m.ConcurrencyLimit()
 	if concLimit == 0 {
@@ -3824,19 +3886,15 @@ func (s *Server) settingsPayload() map[string]any {
 	yakOn, yakUpstream := s.m.YakForwardStatus()
 	return map[string]any{
 		"traffic_capture":             s.m.TrafficEnabled(),
-		"agent_traffic_binding":       s.m.pg.GetBool(settingAgentTrafficBinding, false),
-		"postex_enabled":              s.m.pg.GetBool(settingPostexEnabled, false),
+		"postex_enabled":              true,
 		"traffic_yak_forward":         yakOn,
 		"traffic_yak_upstream":        yakUpstream,
 		"traffic_yak_mitm_port":       yakMitmPortFromSettings(s.m.pg),
 		"traffic_yak_forward_targets": s.m.YakForwardTargets(),
 		"llm_record":                  s.m.LLMRecordEnabled(),
-		"web_search_enabled":          on,
-		"web_search_backend":          backend,
-		"brave_key_set":               strings.TrimSpace(braveKey) != "",
-		"tavily_key_set":              strings.TrimSpace(tavilyKey) != "",
-		"web_search_proxy":            proxy,                       // 独立出口代理(http/https/socks5)，空=直连
-		"global_proxy":                s.m.GlobalProxy(),           // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
+		"global_proxy":                s.m.GlobalProxy(),           // 生效的全局出口代理(http/https/socks5)，关/空=直连
+		"global_proxy_enabled":        s.m.GlobalProxyEnabled(),    // 全局代理开关
+		"global_proxy_configured":     s.m.ConfiguredGlobalProxy(), // 已保存的地址(不受开关影响)，供 UI 回填
 		"python_interpreter":          strings.TrimSpace(pyStored), // 用户/自动设的值(空=用运行时检测)
 		"workers":                     s.m.Workers(),               // 并发工作 agent 数(默认3)；对之后启动的任务生效
 		"task_concurrency_enabled":    concOn,                      // 任务并发上限开关(默认关)
@@ -3869,13 +3927,6 @@ func (s *Server) settingsPayload() map[string]any {
 		// coverage 模式未决 cell 容差（0=严格全收敛；>0=剩余未决≤该值即可收官）。
 		// 只放宽「何时停」；negated_no_proof 与方法学硬缺口不受此值影响。
 		"coverage_unknown_tolerance": s.m.pg.CoverageUnknownTolerance(),
-		// P1-1 审计链（默认关闭）：打开后才写 audit_events 并允许孤儿对账。
-		"audit_chain_enabled": s.m.pg.GetBool(db.AuditChainSettingKey, false),
-		// P0-2 全局护栏：开关与预算值回显；熔断状态与累计用量走 /api/global-guard。
-		"kill_switch_enabled":     s.m.pg.GetBool(settingKillSwitchEnabled, false),
-		"blast_high_risk_calls":   ggIntSetting(s.m.pg, settingBlastHighRiskCalls),
-		"blast_outbound_requests": ggIntSetting(s.m.pg, settingBlastOutboundReq),
-		"blast_outbound_seconds":  ggFloatSetting(s.m.pg, settingBlastOutboundSec),
 		// P1-M2 白盒源码审计：默认关闭，回显当前配置供 UI 展示。
 		"codeaudit_enabled":     s.m.pg.GetBool(settingCodeAuditOn, false),
 		"codeaudit_backend":     codeAuditBackendSetting(s.m.pg),
@@ -3952,18 +4003,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// 治理链：拍配置前快照，末尾 diff 出真正变化的 key 逐条写 config.changed。
 	beforeSettings, _ := s.m.pg.SnapshotSettings()
 	var req struct {
-		TrafficCapture      *bool `json:"traffic_capture"`
-		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
-		PostexEnabled       *bool `json:"postex_enabled"` // 后渗透能力总开关，默认关闭
-		LLMRecord           *bool `json:"llm_record"`     // LLM 录制开关（默认关）；即时生效，无需重建 agent
-		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey
-		// are optional — omit (null) to leave a stored key untouched, send "" to clear.
-		WebSearchEnabled *bool   `json:"web_search_enabled"`
-		WebSearchBackend *string `json:"web_search_backend"`
-		BraveKey         *string `json:"brave_search_api_key"`
-		TavilyKey        *string `json:"tavily_search_api_key"`
-		WebSearchProxy   *string `json:"web_search_proxy"` // 独立出口代理(http/https/socks5)；null=不改，""=清空
-		GlobalProxy      *string `json:"global_proxy"`     // 全局出口代理(http/https/socks5)；null=不改，""=清空(直连)
+		TrafficCapture     *bool   `json:"traffic_capture"`
+		LLMRecord          *bool   `json:"llm_record"`           // LLM 录制开关（默认关）；即时生效，无需重建 agent
+		GlobalProxy        *string `json:"global_proxy"`         // 全局出口代理(http/https/socks5)；null=不改，""=清空(直连)
+		GlobalProxyEnabled *bool   `json:"global_proxy_enabled"` // 全局代理开关；null=不改
 		// yak 流量转发：RAPIER 照常捕获，额外复制一份给 yak 的 MITM。null=不改。
 		TrafficYakForward  *bool `json:"traffic_yak_forward"`
 		TrafficYakMitmPort *int  `json:"traffic_yak_mitm_port"`
@@ -4002,13 +4045,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// coverage 模式未决 cell 容差。0=严格全收敛；>0=剩余未决≤该值即可收官。
 		// 上限 50 防止设成天文数字让收敛形同虚设；负数/超限拒绝。每轮 gate 实时读，立即生效。
 		CoverageUnknownTolerance *int `json:"coverage_unknown_tolerance"`
-		// P1-1 审计关联链。默认关闭；关闭时下游写入直接返回。
-		AuditChainEnabled *bool `json:"audit_chain_enabled"`
-		// P0-2 全局护栏。0 = 不限；开关默认关闭，改完对下一次工具调用立即生效。
-		KillSwitchEnabled  *bool    `json:"kill_switch_enabled"`
-		BlastHighRiskCalls *int64   `json:"blast_high_risk_calls"`
-		BlastOutboundReq   *int64   `json:"blast_outbound_requests"`
-		BlastOutboundSec   *float64 `json:"blast_outbound_seconds"`
 		// P1-M2 白盒源码审计。开关/后端/白名单/超时/镜像；全部每 run 现读，
 		// 改完无需重建 agent。backend 只接受 builtin / semgrep。
 		CodeAuditEnabled *bool   `json:"codeaudit_enabled"`
@@ -4134,48 +4170,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.AuditChainEnabled != nil {
-		if err := s.m.pg.SetBool(db.AuditChainSettingKey, *req.AuditChainEnabled); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.KillSwitchEnabled != nil {
-		if err := s.m.pg.SetBool(settingKillSwitchEnabled, *req.KillSwitchEnabled); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.BlastHighRiskCalls != nil {
-		if *req.BlastHighRiskCalls < 0 {
-			writeErr(w, 400, "高风险调用上限不能为负数（0 表示不限）")
-			return
-		}
-		if err := s.m.pg.SetSetting(settingBlastHighRiskCalls, strconv.FormatInt(*req.BlastHighRiskCalls, 10)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.BlastOutboundReq != nil {
-		if *req.BlastOutboundReq < 0 {
-			writeErr(w, 400, "出站请求上限不能为负数（0 表示不限）")
-			return
-		}
-		if err := s.m.pg.SetSetting(settingBlastOutboundReq, strconv.FormatInt(*req.BlastOutboundReq, 10)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.BlastOutboundSec != nil {
-		if *req.BlastOutboundSec < 0 {
-			writeErr(w, 400, "出站时长上限不能为负数（0 表示不限）")
-			return
-		}
-		if err := s.m.pg.SetSetting(settingBlastOutboundSec, strconv.FormatFloat(*req.BlastOutboundSec, 'f', -1, 64)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
 	if req.CodeAuditEnabled != nil {
 		if err := s.m.pg.SetBool(settingCodeAuditOn, *req.CodeAuditEnabled); err != nil {
 			writeErr(w, 500, err.Error())
@@ -4274,18 +4268,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// built under the OLD switch state — drop them so they pick up the new one.
 		s.invalidateProfileAgents()
 	}
-	if req.AgentTrafficBinding != nil {
-		if err := s.m.pg.SetBool(settingAgentTrafficBinding, *req.AgentTrafficBinding); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.PostexEnabled != nil {
-		if err := s.m.pg.SetBool(settingPostexEnabled, *req.PostexEnabled); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
 	if req.TrafficCapture != nil {
 		if err := s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
 			writeErr(w, 500, err.Error())
@@ -4325,23 +4307,15 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = true // capture-off egress is baked into agents at build time → rebuild
 	}
-	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.WebSearchProxy != nil {
-		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
-		on, backend, _, _, _ := s.m.WebSearch()
-		if req.WebSearchEnabled != nil {
-			on = *req.WebSearchEnabled
-		}
-		if req.WebSearchBackend != nil {
-			backend = *req.WebSearchBackend
-		}
-		if err := s.m.SetWebSearch(on, backend, req.BraveKey, req.TavilyKey, req.WebSearchProxy); err != nil {
+	if req.GlobalProxyEnabled != nil {
+		if err := s.m.SetGlobalProxyEnabled(*req.GlobalProxyEnabled); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		changed = true
+		changed = true // capture-off egress is baked into agents at build time → rebuild
 	}
 	if changed {
-		// rebuild agents so the new proxy/tools/prompt/web-search take hold (only if LLM configured).
+		// rebuild agents so the new proxy/tools/prompt take hold (only if LLM configured).
 		s.cfgMu.Lock()
 		cfg, on := s.llmCfg, s.llmOn
 		s.cfgMu.Unlock()
@@ -4355,66 +4329,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// 治理链：把本次真正变化的配置逐条入链（actor=来源，before/after 为原值）。
 	s.recordConfigChanges(r, beforeSettings)
 	writeJSON(w, 200, s.settingsPayload())
-}
-
-// testWebSearch runs a real "test" search with the given (or currently saved)
-// backend/proxy/key to verify the config can actually reach a search backend —
-// mirroring testLLM. Backend/proxy come from the request (so the form's unsaved
-// edits are tested); empty API keys fall back to stored values so the user need
-// not retype them. Always 200 with {ok, error?, count?, backend?}.
-func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Backend   string `json:"web_search_backend"`
-		Proxy     string `json:"web_search_proxy"`
-		BraveKey  string `json:"brave_search_api_key"`
-		TavilyKey string `json:"tavily_search_api_key"`
-	}
-	// Empty body is fine — fall back entirely to the saved config below.
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	_, backend, storedBraveKey, storedTavilyKey, _ := s.m.WebSearch()
-	if strings.TrimSpace(req.Backend) != "" {
-		backend = req.Backend
-	}
-	// Proxy is taken from the form as-is (empty = direct), so testing reflects exactly
-	// what's shown — including an intentional "clear proxy to test direct" before saving.
-	proxy := strings.TrimSpace(req.Proxy)
-	// API keys are secrets the form omits when already saved, so fall back to stored.
-	braveKey := storedBraveKey
-	if strings.TrimSpace(req.BraveKey) != "" {
-		braveKey = req.BraveKey
-	}
-	tavilyKey := storedTavilyKey
-	if strings.TrimSpace(req.TavilyKey) != "" {
-		tavilyKey = req.TavilyKey
-	}
-	cfg := actool.WebSearchConfig{Backend: backend, BraveAPIKey: braveKey, TavilyAPIKey: tavilyKey, Proxy: proxy}
-	// Hard cap so a slow/blocked proxy can't hang the request.
-	wall := 30 * time.Second
-	// deepseek 的凭据不在表单里，来自当前激活的 LLM 配置；同时它每次搜索都跑一次
-	// 模型推理，30s 的通用上限偏紧，单独放宽。这里不预判配置能不能用——测这一下
-	// 本来就是给用户自己确认的手段，真跑不通时下面的报错比预判更有信息量。
-	probeQuery := "test"
-	if strings.TrimSpace(backend) == deepSeekWebSearchBackend {
-		cfg.DeepSeekBaseURL, cfg.DeepSeekAPIKey, cfg.DeepSeekModel = s.m.deepSeekSearchCreds()
-		wall = 120 * time.Second
-		// 搜索词由 DeepSeek 端的模型自行决定，"test" 太空泛会让它跳过搜索直接作答。
-		probeQuery = "DeepSeek company official website"
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), wall)
-	defer cancel()
-	results, err := actool.WebSearchProbe(ctx, cfg, probeQuery, 3)
-	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "backend": backend})
-		return
-	}
-	if len(results) == 0 {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "搜索返回 0 条结果（可能被限流或代理不通）", "backend": backend})
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "count": len(results), "backend": backend})
 }
 
 // mainSessions lists the task's main-agent conversation segments (newest-first) and

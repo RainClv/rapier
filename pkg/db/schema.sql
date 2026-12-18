@@ -370,6 +370,13 @@ CREATE TABLE IF NOT EXISTS settings (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- 已移除的「全局紧急熔断 · 动作预算」遗留设置键：代码已零引用，启动时幂等清理。
+DELETE FROM settings WHERE key IN (
+    'kill_switch_enabled', 'kill_switch_reason', 'kill_switch_tripped',
+    'blast_high_risk_calls', 'blast_outbound_requests', 'blast_outbound_seconds',
+    'blast_high_risk_calls_used', 'blast_outbound_requests_used', 'blast_window_start'
+);
+
 CREATE TABLE IF NOT EXISTS llm_profiles (
     id               BIGSERIAL PRIMARY KEY,
     name             TEXT NOT NULL UNIQUE,
@@ -527,6 +534,8 @@ CREATE TABLE IF NOT EXISTS tasks (
                      CHECK (status IN ('created','running','paused','done','failed','timeout')),
     paused         BOOLEAN NOT NULL DEFAULT false,
     pause_reason   TEXT NOT NULL DEFAULT '',
+    paused_at      TIMESTAMPTZ,
+    termination_reason TEXT NOT NULL DEFAULT '',
     queued         BOOLEAN NOT NULL DEFAULT false,
     queued_at      TIMESTAMPTZ,
     queue_mode     TEXT NOT NULL DEFAULT '',
@@ -559,6 +568,11 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false
 -- 暂停原因;补旧库。paused_by_user=用户/编排显式暂停(粘性,需显式恢复);
 -- paused_by_llm_exhausted=LLM 额度或凭据耗尽时系统自动暂停,通道恢复后自动继续。
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS pause_reason TEXT NOT NULL DEFAULT '';
+-- paused_at 记录进入暂停的时刻；恢复时用它把暂停时长补偿进 deadline_at，
+-- 避免暂停期间墙钟继续走导致一恢复就立刻 timeout。
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS paused_at TIMESTAMPTZ;
+-- termination_reason 记录任务进入终态的结构化原因，取值见 db.Termination* 常量。
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS termination_reason TEXT NOT NULL DEFAULT '';
 -- 资产覆盖度功能开关;补旧库。true(默认)=计算/展示测试覆盖度、自动累积测试范围、
 -- 给 agent 开放 add_task_scope/list_untested_assets;false=全部关闭(见 task_scope.go)。
 -- 存量任务默认 true 保持原行为;company 关联(task_scope kind=company)不受此开关影响。
@@ -1150,7 +1164,7 @@ CREATE INDEX IF NOT EXISTS idx_intercept_pending_status ON intercept_pending(sta
 CREATE INDEX IF NOT EXISTS idx_intercept_pending_task   ON intercept_pending(task_id, created_at DESC);
 
 -- 拦截规则变更审计（append-only 哈希链）：谁在何时创建/修改/删除/切换了哪条规则。
--- 与 audit_events（任务关联链）分开：规则变更是系统级操作，没有 task/intent 上下文。
+-- 规则变更是系统级操作，没有 task/intent 上下文，故独立成链。
 -- 每次变更记 before/after 快照，链哈希让"删改审计记录本身"可被发现。
 CREATE TABLE IF NOT EXISTS intercept_rule_changes (
     id          BIGSERIAL PRIMARY KEY,
@@ -2463,3 +2477,13 @@ CREATE INDEX IF NOT EXISTS idx_audit_reports_task ON audit_reports(audit_task_id
 DROP TRIGGER IF EXISTS trg_audit_reports_upd ON audit_reports;
 CREATE TRIGGER trg_audit_reports_upd BEFORE UPDATE ON audit_reports
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- =====================================================================
+-- 规则命中计数（成长性 / 规则优化用）
+-- =====================================================================
+-- 每条规则被匹配命中的累计次数，以及最近一次命中时间。命中包含三种结局：
+--   allowed（规则直接放行）/ denied（规则直接拒绝）/ ask（转人工审批，含后续人工结论）。
+-- 写入在拦截器落库处（Interceptor.Log / HandleAsk）做一次原子 +1，与裁决行同源。
+-- 计数只增不减（重放 schema 不影响），重置需显式调用 ResetInterceptRuleHits。
+ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS hit_count BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS last_hit_at TIMESTAMPTZ;

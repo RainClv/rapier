@@ -9,19 +9,21 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/pkg/agent"
+	"github.com/RainClv/rapier/pkg/config"
 	pgdb "github.com/RainClv/rapier/pkg/db"
 	"github.com/RainClv/rapier/pkg/enrich"
 	"github.com/RainClv/rapier/pkg/evidence"
 	"github.com/RainClv/rapier/pkg/guard"
 	"github.com/RainClv/rapier/pkg/intercept"
-	actool "github.com/RainClv/rapier/internal/norma/tool"
 	"github.com/RainClv/rapier/pkg/traffic"
 )
 
@@ -41,6 +43,7 @@ type Task struct {
 	CompletedAt  int64  `json:"completed_at,omitempty"` // 进入终态的 unix 秒;0=未完成
 	Paused       bool   `json:"paused"`
 	PauseReason  string `json:"pause_reason,omitempty"` // paused_by_user | paused_by_llm_exhausted
+	TerminationReason string `json:"termination_reason,omitempty"`
 	Queued       bool   `json:"queued"`                 // 因并发上限被挂起、等待空位自动启动;true=尚未开跑
 	// QueuedAt is an internal Unix-nanosecond ordering key. It is deliberately
 	// finer than CreatedAt so several tasks enqueued in the same second retain
@@ -89,21 +92,24 @@ type Task struct {
 // updateLifecycle instead of reading or writing the corresponding Task fields
 // directly after the task has been published by Manager.
 type taskLifecycleState struct {
-	Name          string
-	PinnedAt      int64
-	Status        string
-	Paused        bool
-	PauseReason   string
-	Queued        bool
-	QueuedAt      int64
-	QueueMode     string
-	CompletedAt   int64
-	FirstRunAt    int64
-	DeadlineAt    int64
-	SourceTaskIDs []int64
-	CompanyIDs    []int64
-	CategoryID    *int64
-	CategoryName  string
+	Name             string
+	PinnedAt         int64
+	Status           string
+	Paused           bool
+	PauseReason      string
+	TerminationReason string
+	Queued           bool
+	QueuedAt         int64
+	QueueMode        string
+	CompletedAt      int64
+	FirstRunAt       int64
+	DeadlineAt       int64
+	AuthzWindowStart int64
+	AuthzWindowEnd   int64
+	SourceTaskIDs    []int64
+	CompanyIDs       []int64
+	CategoryID       *int64
+	CategoryName     string
 }
 
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
@@ -117,21 +123,24 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
-		Name:          t.Name,
-		PinnedAt:      t.PinnedAt,
-		Status:        t.Status,
-		Paused:        t.Paused,
-		PauseReason:   t.PauseReason,
-		Queued:        t.Queued,
-		QueuedAt:      t.QueuedAt,
-		QueueMode:     t.QueueMode,
-		CompletedAt:   t.CompletedAt,
-		FirstRunAt:    t.FirstRunAt,
-		DeadlineAt:    t.DeadlineAt,
-		SourceTaskIDs: append([]int64(nil), t.SourceTaskIDs...),
-		CompanyIDs:    append([]int64(nil), t.CompanyIDs...),
-		CategoryID:    cloneInt64Ptr(t.CategoryID),
-		CategoryName:  t.CategoryName,
+		Name:             t.Name,
+		PinnedAt:         t.PinnedAt,
+		Status:           t.Status,
+		Paused:           t.Paused,
+		PauseReason:      t.PauseReason,
+		TerminationReason: t.TerminationReason,
+		Queued:           t.Queued,
+		QueuedAt:         t.QueuedAt,
+		QueueMode:        t.QueueMode,
+		CompletedAt:      t.CompletedAt,
+		FirstRunAt:       t.FirstRunAt,
+		DeadlineAt:       t.DeadlineAt,
+		AuthzWindowStart: t.AuthzWindowStart,
+		AuthzWindowEnd:   t.AuthzWindowEnd,
+		SourceTaskIDs:    append([]int64(nil), t.SourceTaskIDs...),
+		CompanyIDs:       append([]int64(nil), t.CompanyIDs...),
+		CategoryID:       cloneInt64Ptr(t.CategoryID),
+		CategoryName:     t.CategoryName,
 	}
 }
 
@@ -147,12 +156,15 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.Status = state.Status
 	t.Paused = state.Paused
 	t.PauseReason = state.PauseReason
+	t.TerminationReason = state.TerminationReason
 	t.Queued = state.Queued
 	t.QueuedAt = state.QueuedAt
 	t.QueueMode = state.QueueMode
 	t.CompletedAt = state.CompletedAt
 	t.FirstRunAt = state.FirstRunAt
 	t.DeadlineAt = state.DeadlineAt
+	t.AuthzWindowStart = state.AuthzWindowStart
+	t.AuthzWindowEnd = state.AuthzWindowEnd
 	t.SourceTaskIDs = append(t.SourceTaskIDs[:0], state.SourceTaskIDs...)
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
@@ -247,21 +259,16 @@ type Manager struct {
 	active      string
 	trafficOn   bool // 流量捕获开关（默认关；settings.traffic_capture）
 	llmRecOn    bool // LLM 录制开关（默认关；settings.llm_record）
-	// 联网搜索开关与来源（默认关；settings.web_search_*）。brave-free 需要 braveKey；tavily 需要 tavilyKey。
-	// webSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关。
-	webSearchOn      bool
-	webSearchBackend string
-	// braveKey/tavilyKey 在内存与数据库里都以密文保存（enc:v1: 前缀），
-	// 只在 WebSearch() 返回时按需解密，避免 API 密钥明文出现在任何持久化层。
-	braveKey       string
-	tavilyKey      string
-	secretKey      []byte // AES-256 主密钥，server.New 注入；nil 时 open/seal 退化为恒等
-	webSearchProxy string
-	// globalProxy is the egress proxy all target traffic routes through
-	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
-	// capture is on it becomes the MITM's upstream; when capture is off it is
-	// injected into agent bash env / WebFetch directly. See ProxyAddr.
+
+	// globalProxy is the configured egress proxy URL (http/https/socks5,
+	// optional user:pass). Empty = no proxy configured. Stored regardless of the
+	// on/off switch so toggling never loses the address. When traffic capture is
+	// on it becomes the MITM's upstream; when capture is off it is injected into
+	// agent bash env / WebFetch directly. See ProxyAddr / GlobalProxy.
 	globalProxy string
+	// globalProxyOn is the enable switch. false = direct even when globalProxy is
+	// non-empty (address preserved for a later re-enable). Default true.
+	globalProxyOn bool
 	// yakFwd 把捕获流量额外转发一份给 yak 的 MITM（链式代理，RAPIER 自己照常
 	// 捕获落库）。nil = 未开启。开启时它占用 traffic 的上游，global_proxy 则
 	// 下沉为 yak MITM 的 downstreamProxy。
@@ -315,17 +322,14 @@ func (m *Manager) resetBaselineCommitted(id string) {
 
 // Settings keys the UI toggles at runtime.
 const (
-	settingTrafficCapture      = "traffic_capture"
-	settingAgentTrafficBinding = "agent_traffic_binding"
-	settingWebSearchOn         = "web_search_enabled"
-	settingWebSearchBackend    = "web_search_backend"
-	settingBraveKey            = "brave_search_api_key"
-	settingTavilyKey           = "tavily_search_api_key"
-	settingWebSearchProxy      = "web_search_proxy"
+	settingTrafficCapture = "traffic_capture"
 	// settingGlobalProxy is the global egress proxy for all target traffic
-	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
-	// only routes the search backend) and the per-profile LLM proxy.
+	// (http/https/socks5). Empty = direct. Distinct from the per-profile LLM proxy.
 	settingGlobalProxy = "global_proxy"
+	// settingGlobalProxyEnabled 是全局代理的启用开关。关时地址仍保留在
+	// settingGlobalProxy 里，但所有出口（agent env / MITM 上游 / yak 下游 /
+	// browser MCP / 更新 / 情报）都按直连处理。缺省 true 保持老配置行为。
+	settingGlobalProxyEnabled = "global_proxy_enabled"
 	// settingYakForward 把捕获流量额外转发一份给 yak 的 MITM（链式代理）。
 	// RAPIER 自己的捕获与落库不受影响。转发复用 MCP 页里登记的 yakit 条目
 	// （stdio），不另设 yak 路径，避免两处配置漂移。
@@ -370,16 +374,10 @@ const (
 	// 都直接报"能力未启用"，不改变存量任务行为。backend=builtin 走内置确定性规则，
 	// backend=semgrep 走容器化 Semgrep（只解析其 JSON 输出，原文不进模型判定）。
 	settingCodeAuditOn      = "codeaudit_enabled"
-	settingPostexEnabled    = "postex_enabled" // 后渗透能力总开关，默认关闭（存量任务零变化）
 	settingCodeAuditBackend = "codeaudit_backend"
 	settingCodeAuditRoots   = "codeaudit_roots"
 	settingCodeAuditTimeout = "codeaudit_timeout_sec"
 	settingCodeAuditImage   = "codeaudit_image"
-	// defaultWebSearchBackend is used when web search is on but no backend was picked.
-	defaultWebSearchBackend = "ddgs"
-	// deepSeekWebSearchBackend borrows the active LLM profile instead of its own
-	// key, so it only works on an anthropic-format profile pointed at DeepSeek.
-	deepSeekWebSearchBackend = "deepseek"
 	// defaultWorkers is the concurrent work-agent count when the setting is unset.
 	defaultWorkers = 3
 	// defaultConcurrencyLimit is the simultaneous-running-task cap when the feature
@@ -476,13 +474,23 @@ func (m *Manager) SetTaskAuthzWindow(id string, start, end *time.Time) error {
 	if err := m.pg.SetTaskAuthzWindow(numericID, start, end); err != nil {
 		return err
 	}
-	m.mu.Lock()
+	// Write through lifecycleMu so safety-checking readers (which take a
+	// lifecycleSnapshot) can never observe a half-updated start/end pair.
+	startSec, endSec := unixOrZero(start), unixOrZero(end)
 	if task := m.tasks[id]; task != nil {
-		task.AuthzWindowStart = unixOrZero(start)
-		task.AuthzWindowEnd = unixOrZero(end)
+		task.updateLifecycle(func(s *taskLifecycleState) {
+			s.AuthzWindowStart = startSec
+			s.AuthzWindowEnd = endSec
+		})
 	}
-	m.mu.Unlock()
 	return nil
+}
+
+// AuthzWindow returns a consistent (start, end) snapshot under lifecycleMu.
+// Concurrency-safe for the guard/postex hot paths that read it every turn.
+func (t *Task) AuthzWindow() (start, end int64) {
+	s := t.lifecycleSnapshot()
+	return s.AuthzWindowStart, s.AuthzWindowEnd
 }
 
 // Enrich returns the asset auto-completion engine (may be nil if init failed).
@@ -526,10 +534,6 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err := pg.EnsureRunEventsTable(); err != nil {
 		log.Printf("[runevents] create table: %v", err)
 	}
-	// P1-1 审计关联链（append-only + 哈希链）。默认不写，开关打开后才记录。
-	if err := pg.EnsureAuditEventsTable(); err != nil {
-		log.Printf("[audit] create table: %v", err)
-	}
 	// C2 命令执行链（append-only + 哈希链）。记录谁给哪个 beacon 下发了什么命令、
 	// 命令执行结果与结果哈希，与模型审计链分开，按 beacon 组织。
 	if err := pg.EnsureC2CommandLogTable(); err != nil {
@@ -539,6 +543,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// 写死的默认值半年后就会静默失真，而"错的预算"比"没有预算"更坏。
 	if err := pg.EnsureModelPriceTable(); err != nil {
 		log.Printf("[budget] create model_prices: %v", err)
+	}
+	// 审批规则成长性候选表（模型裁决→形态聚类→提升为确定性 allow 规则）。
+	if err := pg.EnsureGrowthCandidateTable(); err != nil {
+		log.Printf("[growth] create intercept_growth_candidates: %v", err)
 	}
 	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg)}
 	// 重启后回收超时 pending：进程内等待 channel 随旧 worker 消失，不回收会永久僵尸。
@@ -602,31 +610,17 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
 	// LLM 录制开关（默认关）。录制器每次调用时读取此标志。
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
-	// Load persisted web-search config (default: off, ddgs).
-	m.webSearchOn = pg.GetBool(settingWebSearchOn, false)
-	if v, ok, _ := pg.GetSetting(settingWebSearchBackend); ok && v != "" {
-		m.webSearchBackend = v
-	} else {
-		m.webSearchBackend = defaultWebSearchBackend
-	}
-	if v, ok, _ := pg.GetSetting(settingBraveKey); ok {
-		m.braveKey = v
-	}
-	if v, ok, _ := pg.GetSetting(settingTavilyKey); ok {
-		m.tavilyKey = v
-	}
-	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
-		m.webSearchProxy = v
-	}
 	// Global egress proxy (default: direct). When capture is on, feed it to the
 	// MITM as its upstream so recorded traffic exits through it; when capture is
 	// off, ProxyAddr hands it to agents directly (bash env / WebFetch).
 	if v, ok, _ := pg.GetSetting(settingGlobalProxy); ok {
 		m.globalProxy = strings.TrimSpace(v)
 	}
+	// 开关缺省 true：老配置没有这个 key 时保持原行为（配了代理就走代理）。
+	m.globalProxyOn = pg.GetBool(settingGlobalProxyEnabled, true)
 	if m.traffic != nil {
-		if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
-			log.Printf("[proxy] 全局代理 %q 无效，已忽略: %v", m.globalProxy, err)
+		if err := m.traffic.SetUpstreamProxy(m.effectiveGlobalProxy()); err != nil {
+			log.Printf("[proxy] 全局代理 %q 无效，已忽略: %v", m.effectiveGlobalProxy(), err)
 		}
 	}
 	// yak 流量转发（可选，默认关）：RAPIER 照常捕获落库，额外复制一份给 yak
@@ -640,7 +634,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		match, _, mErr := yakTargetsFromSettings(pg)
 		if mErr != nil {
 			log.Printf("[yak] 目标过滤配置无效，转发未启动: %v", mErr)
-		} else if err := m.yakFwd.start(ctx, pg, m.traffic, yakMitmPortFromSettings(pg), m.globalProxy, match); err != nil {
+		} else if err := m.yakFwd.start(ctx, pg, m.traffic, yakMitmPortFromSettings(pg), m.effectiveGlobalProxy(), match); err != nil {
 			log.Printf("[yak] 流量转发启动失败（不影响 RAPIER 自身捕获）: %v", err)
 		}
 		cancel()
@@ -872,141 +866,58 @@ func (m *Manager) SetLLMPoolBindFallback(on bool) error {
 	return m.pg.SetBool(settingLLMPoolBindFallback, on)
 }
 
-// WebSearch returns the current web-search config: whether it is enabled, the
-// backend ("ddgs" | "brave-free" | "tavily"), the Brave API key, the Tavily API
-// key (each empty unless set), and the dedicated egress proxy (empty = direct).
-func (m *Manager) WebSearch() (on bool, backend, braveKey, tavilyKey, proxy string) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	backend = m.webSearchBackend
-	if backend == "" {
-		backend = defaultWebSearchBackend
-	}
-	// 持久化与内存中都是密文；在此统一解密给调用方（WebSearchOpts / test handler）。
-	// 解密失败按"未配置"处理：坏密文不应让整个搜索配置不可用。
-	var err error
-	braveKey, err = openString(m.secretKey, m.braveKey)
-	if err != nil {
-		log.Printf("[websearch] Brave 密钥解密失败: %v", err)
-		braveKey = ""
-	}
-	tavilyKey, err = openString(m.secretKey, m.tavilyKey)
-	if err != nil {
-		log.Printf("[websearch] Tavily 密钥解密失败: %v", err)
-		tavilyKey = ""
-	}
-	return m.webSearchOn, backend, braveKey, tavilyKey, m.webSearchProxy
-}
-
-// WebSearchOpts returns the config as the agent-package struct the server pushes
-// into each agent. Disabled when off, or when a keyed backend is selected without
-// its key (so a half-configured backend never silently drops the tool at session build).
-func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
-	on, backend, braveKey, tavilyKey, proxy := m.WebSearch()
-	if on && backend == "brave-free" && strings.TrimSpace(braveKey) == "" {
-		on = false
-	}
-	if on && backend == "tavily" && strings.TrimSpace(tavilyKey) == "" {
-		on = false
-	}
-	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, Proxy: proxy}
-	if backend == deepSeekWebSearchBackend {
-		o.DeepSeekBaseURL, o.DeepSeekAPIKey, o.DeepSeekModel = m.deepSeekSearchCreds()
-	}
-	return o
-}
-
-// deepSeekSearchCreds resolves the credentials the "deepseek" search backend
-// borrows from the active LLM profile (it has no key of its own). Whether that
-// profile can actually drive server-side search — DeepSeek exposes it only on
-// the Anthropic-format endpoint — is deliberately NOT validated here: the UI
-// states the requirement and the user decides. A profile that can't serve it
-// simply fails at search time (or at the settings page's 测试 button), which is
-// the same feedback every other backend gives for a bad key.
-func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model string) {
-	p, err := m.pg.ActiveProfile()
-	if err != nil || p == nil {
-		return "", "", ""
-	}
-	return p.BaseURL, p.APIKey, p.Model
-}
-
-// SetWebSearch persists and applies the web-search settings. braveKey, tavilyKey, and
-// proxy are each left untouched when nil (so toggling the switch doesn't wipe a saved
-// key/proxy; pass a pointer to "" to clear). Callers must rebuild agents (applyLLM)
-// afterwards so the settings take effect.
-func (m *Manager) SetWebSearch(on bool, backend string, braveKey, tavilyKey, proxy *string) error {
-	backend = strings.TrimSpace(backend)
-	if backend == "" {
-		backend = defaultWebSearchBackend
-	}
-	if err := m.pg.SetBool(settingWebSearchOn, on); err != nil {
-		return err
-	}
-	if err := m.pg.SetSetting(settingWebSearchBackend, backend); err != nil {
-		return err
-	}
-	m.mu.Lock()
-	m.webSearchOn = on
-	m.webSearchBackend = backend
-	m.mu.Unlock()
-	if braveKey != nil {
-		sealed, err := sealString(m.secretKey, *braveKey)
-		if err != nil {
-			return fmt.Errorf("加密 Brave 密钥失败: %w", err)
-		}
-		if err := m.pg.SetSetting(settingBraveKey, sealed); err != nil {
-			return err
-		}
-		m.mu.Lock()
-		m.braveKey = sealed
-		m.mu.Unlock()
-	}
-	if tavilyKey != nil {
-		sealed, err := sealString(m.secretKey, *tavilyKey)
-		if err != nil {
-			return fmt.Errorf("加密 Tavily 密钥失败: %w", err)
-		}
-		if err := m.pg.SetSetting(settingTavilyKey, sealed); err != nil {
-			return err
-		}
-		m.mu.Lock()
-		m.tavilyKey = sealed
-		m.mu.Unlock()
-	}
-	if proxy != nil {
-		p := strings.TrimSpace(*proxy)
-		if err := m.pg.SetSetting(settingWebSearchProxy, p); err != nil {
-			return err
-		}
-		m.mu.Lock()
-		m.webSearchProxy = p
-		m.mu.Unlock()
-	}
-	return nil
-}
-
 // browserMCPName is the seeded Playwright MCP whose proxy args + CA env are kept
 // in sync with the traffic-capture toggle.
 const browserMCPName = "browser"
 
+// browserNPMCacheDir keeps `npx @playwright/mcp` away from ~/.npm, whose cache can
+// become root-owned on macOS. The project-local cache is writable for the whole
+// process and never depends on which shell launched the daemon.
+func browserNPMCacheDir() string {
+	dir := filepath.Join(config.BaseDir(), ".npm-cache")
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return dir
+}
+
+// browserMCPTarget computes the managed proxy args and environment for the
+// seeded browser MCP. Keeping this pure makes the reconciliation testable
+// without a database, and the semantic comparison avoids rewriting JSONB rows
+// whose text formatting differs from json.Marshal.
+func browserMCPTarget(srv *pgdb.MCPServer, proxy, cert, cacheDir string) (json.RawMessage, json.RawMessage, bool) {
+	baseArgs := stripManagedFlags(decodeStrSlice(srv.Args), browserMCPManagedArgs)
+	args := append([]string(nil), baseArgs...)
+	if proxy != "" {
+		args = append(args, "--proxy-server", proxy)
+	}
+
+	env := decodeStrMap(srv.Env)
+	for _, key := range browserMCPManagedEnv {
+		delete(env, key)
+	}
+	env["npm_config_cache"] = cacheDir
+	if proxy != "" && cert != "" {
+		env["NODE_EXTRA_CA_CERTS"] = cert
+	}
+
+	wantArgs, wantEnv := encodeJSON(args), encodeJSON(env)
+	changed := !equalRawJSON(srv.Args, wantArgs) || !equalRawJSON(srv.Env, wantEnv)
+	return wantArgs, wantEnv, changed
+}
+
 // syncBrowserMCPProxy reconciles the seeded browser MCP's proxy args + CA env with
 // the current traffic-capture state: capture on → route Playwright through the
 // recording proxy (--proxy-server) and trust its MITM CA (NODE_EXTRA_CA_CERTS);
-// capture off → strip both. Idempotent, and a no-op if the user deleted/renamed the
-// MCP. Must be called WITHOUT m.mu held (ProxyAddr/ProxyCACert take the lock).
+// capture off → strip both. It also pins npm_config_cache for `npx`. Writes are
+// idempotent: repeated calls with the same state do not touch the row. No-op if
+// the user deleted/renamed the MCP. Must be called WITHOUT m.mu held
+// (ProxyAddr/ProxyCACert take the lock).
 func (m *Manager) syncBrowserMCPProxy() {
-	servers, err := m.pg.ListMCP()
+	srv, err := m.pg.GetMCPByName(browserMCPName)
 	if err != nil {
 		log.Printf("[mcp] browser 代理同步: 读取 MCP 列表失败: %v", err)
 		return
-	}
-	var srv *pgdb.MCPServer
-	for _, s := range servers {
-		if s.Name == browserMCPName {
-			srv = s
-			break
-		}
 	}
 	if srv == nil {
 		return // user removed/renamed it — leave it alone
@@ -1015,45 +926,69 @@ func (m *Manager) syncBrowserMCPProxy() {
 	proxy := m.ProxyAddr()  // "" when capture off
 	cert := m.ProxyCACert() // "" when capture off
 
-	args := stripProxyArgs(decodeStrSlice(srv.Args))
-	env := decodeStrMap(srv.Env)
-	delete(env, "NODE_EXTRA_CA_CERTS")
-	if proxy != "" {
-		args = append(args, "--proxy-server", proxy)
-		if cert != "" {
-			env["NODE_EXTRA_CA_CERTS"] = cert
-		}
+	wantArgs, wantEnv, changed := browserMCPTarget(srv, proxy, cert, browserNPMCacheDir())
+	if !changed {
+		return
 	}
-	srv.Args = encodeJSON(args)
-	srv.Env = encodeJSON(env)
+	srv.Args, srv.Env = wantArgs, wantEnv
 	if _, err := m.pg.SaveMCP(srv); err != nil {
 		log.Printf("[mcp] browser 代理同步失败: %v", err)
 		return
 	}
 	if proxy != "" {
-		log.Printf("[mcp] browser MCP 已挂捕获代理 %s (CA %s)", proxy, cert)
+		log.Printf("[mcp] browser MCP 已挂代理 %s (CA %s, npm cache %s)", proxy, cert, browserNPMCacheDir())
 	} else {
-		log.Printf("[mcp] browser MCP 已移除捕获代理配置")
+		log.Printf("[mcp] browser MCP 已移除代理配置 (npm cache %s)", browserNPMCacheDir())
 	}
 }
 
-// stripProxyArgs removes any --proxy-server/--proxy-bypass flags (both "--flag val"
-// and "--flag=val" forms) so they can be re-added cleanly from current state,
-// without mutating the input slice.
-func stripProxyArgs(args []string) []string {
+var (
+	browserMCPManagedArgs = map[string]bool{
+		"--proxy-server":  true,
+		"--proxy-bypass":  true,
+		"--proxy-server=": true,
+		"--proxy-bypass=": true,
+	}
+	browserMCPManagedEnv = []string{"NODE_EXTRA_CA_CERTS", "npm_config_cache"}
+)
+
+// stripManagedFlags removes managed flags (both "--flag value" and "--flag=value"
+// forms) so they can be re-added cleanly from current state, without mutating the
+// input slice. It accepts a matcher instead of hardcoding one flag set.
+func stripManagedFlags(args []string, managed map[string]bool) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if a == "--proxy-server" || a == "--proxy-bypass" {
-			i++ // skip the following value too
+		if managed[a] {
+			if !strings.Contains(a, "=") {
+				i++ // skip the following value too
+			}
 			continue
 		}
-		if strings.HasPrefix(a, "--proxy-server=") || strings.HasPrefix(a, "--proxy-bypass=") {
+		prefix := a
+		if idx := strings.IndexByte(a, '='); idx >= 0 {
+			prefix = a[:idx+1]
+		}
+		if managed[prefix] {
 			continue
 		}
 		out = append(out, a)
 	}
 	return out
+}
+
+func equalRawJSON(a, b json.RawMessage) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == len(b)
+	}
+	var av, bv any
+	if err := json.Unmarshal(a, &av); err != nil {
+		return false
+	}
+	if err := json.Unmarshal(b, &bv); err != nil {
+		return false
+	}
+	return reflect.DeepEqual(av, bv)
 }
 
 func decodeStrSlice(raw json.RawMessage) []string {
@@ -1102,21 +1037,33 @@ func (m *Manager) EvidenceStore() *evidence.Store {
 	return evidence.New(m.pg, m.traffic, filepath.Join(m.dir, "evidence"))
 }
 
+// effectiveGlobalProxy returns the configured proxy URL only when the enable
+// switch is on (and an address is configured); otherwise "" = direct. The stored
+// address is untouched by the switch, so re-enabling never needs re-entry.
+// Every consumer that actually routes traffic must use this, not raw globalProxy.
+func (m *Manager) effectiveGlobalProxy() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if !m.globalProxyOn {
+		return ""
+	}
+	return m.globalProxy
+}
+
 // ProxyAddr returns the egress proxy address agents route target traffic through:
-//   - capture ON  → the recording MITM proxy (which itself exits via the global
-//     proxy when one is set); agents also get its CA (see ProxyCACert).
-//   - capture OFF → the global egress proxy directly (empty CA — real target
-//     certs), or "" when no global proxy is set (direct, no recording).
+//   - capture ON  → the recording MITM proxy (whose upstream is the effective
+//     global proxy when one is set); agents also get its CA (see ProxyCACert).
+//   - capture OFF → the effective global egress proxy directly (empty CA — real
+//     target certs), or "" when it's unset/disabled (direct, no recording).
 //
-// So the global proxy takes effect in both modes: at the MITM's upstream when
-// capturing, in the agent's own bash env / WebFetch when not.
+// The global proxy takes effect in both modes: at the MITM's upstream when
+// capturing, in the agent's own bash env / WebFetch when not. The on/off switch
+// is honored in both.
 func (m *Manager) ProxyAddr() string {
 	if m.traffic != nil && m.TrafficEnabled() {
 		return m.traffic.ProxyAddr()
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.globalProxy
+	return m.effectiveGlobalProxy()
 }
 
 // ProxyCACert returns the CA cert path agents must trust to verify HTTPS through
@@ -1131,8 +1078,23 @@ func (m *Manager) ProxyCACert() string {
 	return m.traffic.CACertPath()
 }
 
-// GlobalProxy returns the configured global egress proxy URL (empty = direct).
+// GlobalProxy returns the effective global egress proxy URL (empty = direct),
+// honoring the enable switch. Used by update / intel-fetch egress clients.
 func (m *Manager) GlobalProxy() string {
+	return m.effectiveGlobalProxy()
+}
+
+// GlobalProxyEnabled reports whether the global proxy switch is on.
+func (m *Manager) GlobalProxyEnabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.globalProxyOn
+}
+
+// ConfiguredGlobalProxy returns the stored proxy address regardless of the
+// enable switch — used by the UI to keep the address visible/editable while
+// the proxy is toggled off. Never use it to route traffic.
+func (m *Manager) ConfiguredGlobalProxy() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.globalProxy
@@ -1160,11 +1122,31 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	m.globalProxy = raw
 	m.mu.Unlock()
 	if m.traffic != nil {
-		if err := m.traffic.SetUpstreamProxy(raw); err != nil {
+		if err := m.traffic.SetUpstreamProxy(m.effectiveGlobalProxy()); err != nil {
 			return err
 		}
 	}
 	// Keep the browser MCP's egress in sync with the new global proxy too.
+	m.syncBrowserMCPProxy()
+	return nil
+}
+
+// SetGlobalProxyEnabled flips the global proxy switch without touching the
+// stored address. Persists, applies to the MITM upstream immediately and syncs
+// the browser MCP. Callers must rebuild agents (applyLLM) afterwards so the
+// capture-off path (bash env / WebFetch) picks up the change too.
+func (m *Manager) SetGlobalProxyEnabled(on bool) error {
+	if err := m.pg.SetBool(settingGlobalProxyEnabled, on); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.globalProxyOn = on
+	m.mu.Unlock()
+	if m.traffic != nil {
+		if err := m.traffic.SetUpstreamProxy(m.effectiveGlobalProxy()); err != nil {
+			return err
+		}
+	}
 	m.syncBrowserMCPProxy()
 	return nil
 }
@@ -1208,7 +1190,8 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		PinnedAt:    unixOrZero(pt.PinnedAt),
 		Description: pt.Description, Goal: pt.Goal, CreatedAt: pt.CreatedAt.Unix(), Paused: pt.Paused, PauseReason: pt.PauseReason, Queued: pt.Queued,
 		QueuedAt: unixNanoOrZero(pt.QueuedAt), QueueMode: pt.QueueMode,
-		CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
+	CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
+		TerminationReason: pt.TerminationReason,
 		LLMProfileID:  pt.LLMProfileID,
 		LLMProfileIDs: append([]int64(nil), pt.LLMProfileIDs...), ActiveLLMProfileID: pt.ActiveLLMProfileID,
 		LLMChainRevision: pt.LLMChainRevision,
@@ -1578,6 +1561,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	    END,
 	    paused=false,
 	    pause_reason='',
+	    paused_at=NULL,
 	    queued=$3,
 	    queued_at=CASE
 	        WHEN NOT $3 THEN NULL
@@ -1595,6 +1579,8 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	    END,
 	    deadline_at=CASE
 	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
+	        WHEN paused AND $7 AND deadline_at IS NOT NULL AND paused_at IS NOT NULL
+	             THEN deadline_at + (now() - paused_at)
 	        ELSE deadline_at
 	    END
 	WHERE id=$1 AND deleted_at IS NULL AND status=$6 AND paused=$7
@@ -1654,7 +1640,7 @@ func (m *Manager) ApplyTaskPause(id, reason string) error {
 	}
 	var mode string
 	err = m.pg.QueryRow(`UPDATE tasks
-		SET paused=true, pause_reason=$2, queued=false, queued_at=NULL
+		SET paused=true, pause_reason=$2, paused_at=now(), queued=false, queued_at=NULL
 		WHERE id=$1 AND deleted_at IS NULL AND paused=false
 		  AND status NOT IN ('done','failed','timeout')
 		RETURNING COALESCE(queue_mode,'')`, n, reason).Scan(&mode)
@@ -1793,14 +1779,18 @@ func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
 // SetTaskStatusGuarded sets a TERMINAL status only if the task isn't already terminal
 // (resolves the completed↔timeout race — first terminal writer wins). Reflects the
 // won status on the live handle. won=false means another terminal already stuck.
-func (m *Manager) SetTaskStatusGuarded(id, status string) (won bool, err error) {
+func (m *Manager) SetTaskStatusGuarded(id, status string, reason ...string) (won bool, err error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return false, err
 	}
-	won, err = m.pg.SetTerminalStatusGuarded(n, status)
+	tr := ""
+	if len(reason) > 0 {
+		tr = reason[0]
+	}
+	won, err = m.pg.SetTerminalStatusGuarded(n, status, tr)
 	if err != nil || !won {
 		return won, err
 	}
@@ -1808,6 +1798,7 @@ func (m *Manager) SetTaskStatusGuarded(id, status string) (won bool, err error) 
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
+			state.TerminationReason = tr
 			if state.CompletedAt == 0 {
 				state.CompletedAt = time.Now().Unix()
 			}
@@ -1840,6 +1831,7 @@ func (m *Manager) MarkTaskRunning(id string) (bool, error) {
 	if task != nil {
 		task.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = "running"
+			state.TerminationReason = ""
 			state.CompletedAt = 0
 		})
 	}
@@ -1850,19 +1842,28 @@ func (m *Manager) MarkTaskRunning(id string) (bool, error) {
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {
+	return m.SetTaskStatusWithReason(id, status, "")
+}
+
+// SetTaskStatusWithReason 写状态并在终态时记录结构化终止原因。
+func (m *Manager) SetTaskStatusWithReason(id, status, reason string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return err
 	}
-	if err := m.pg.SetStatus(n, status); err != nil {
+	if !pgdb.IsTerminal(status) {
+		reason = ""
+	}
+	if err := m.pg.SetStatusWithReason(n, status, reason); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
+			state.TerminationReason = reason
 			// Mirror the DB's completed_at stamp on the live handle so the DTO shows
 			// the finish time without a reload (terminal -> stamp once; else clear).
 			if pgdb.IsTerminal(status) {

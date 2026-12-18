@@ -30,14 +30,6 @@ const (
 	// RunEventLLMIdleTimeout:流式调用长时间无帧，被空闲护栏掐断并交给故障转移。
 	// detail 存 provider=...,model=...,idle=...,elapsed=...（稳定可解析）。
 	RunEventLLMIdleTimeout = "llm_idle_timeout"
-	// RunEventKillSwitch:全局熔断触发。detail 存具体触发原因；按任务暂停时
-	// 额外写一条 scope=task 的事件，便于区分全局事件与受影响任务。
-	RunEventKillSwitch = "kill_switch"
-	// RunEventKillSwitchReset:管理员解除全局熔断并清零爆炸半径计数。
-	RunEventKillSwitchReset = "kill_switch_reset"
-	// RunEventOrphanRequest:孤儿请求对账发现「流量里有、工具日志里没有」的请求。
-	// detail 存 count 与样本 correlation。
-	RunEventOrphanRequest = "orphan_request"
 	// RunEventUntrustedInjection:外部/派生工具输出里出现高置信"伪装成系统指令"的
 	// 信号（伪造角色标签、忽略之前指令、闭合边界等）。只标记可发现，不阻断、
 	// 不丢内容、不升级 verification；启发式可绕过，不宣称防注入。detail=工具名。
@@ -63,6 +55,9 @@ const (
 	// 的计数，用于区分"系统健康所以 0 事件"与"埋点坏了所以 0 事件"。
 	// detail 存缺失/异常的 kind 列表。
 	RunEventInstrumentationSelfCheck = "instrumentation_selfcheck"
+	// RunEventActivityDropped:活动流条目落库失败（转入本地 WAL 或被丢弃）累计计数。
+	// detail 存 dropped 累计条数与最近一次失败原因。
+	RunEventActivityDropped = "activity_dropped"
 )
 
 // RunEvent is one structural event of a run.
