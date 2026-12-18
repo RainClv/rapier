@@ -49,6 +49,7 @@ web/next-env.d.ts
 !/docs/capabilities.md
 !/docs/reference.md
 !/docs/version-history.md
+!/docs/versioning.md
 !/docs/task-flow-diagram.md
 !/docs/images/
 

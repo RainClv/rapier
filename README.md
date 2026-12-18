@@ -268,7 +268,8 @@ CGO_ENABLED=0 go build -tags embedui -trimpath \
 | 指南 | [guide.md](docs/guide.md) | 安装部署、配置、运维排障 |
 | 能力 | [capabilities.md](docs/capabilities.md) | 双图、四角色、知识库、审计、报告 |
 | 参考 | [reference.md](docs/reference.md) | 包地图、API、环境变量、核对命令 |
-| 版本记录 | [version-history.md](docs/version-history.md) | V1.0.1 与升版本同步清单 |
+| 版本记录 | [version-history.md](docs/version-history.md) | V1.0.1 版本内容与升版本同步清单 |
+| 版本号管理 | [versioning.md](docs/versioning.md) | SemVer 规则、发布前同步清单与 tag 流程 |
 | 任务流程图 | [task-flow-diagram.md](docs/task-flow-diagram.md) | 任务全生命周期流程图 |
 
 ---

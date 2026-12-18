@@ -13,7 +13,8 @@ RAPIER 是 LLM 多 Agent 驱动的自主渗透测试与白盒审计工作台：�
 | 指南 | [guide.md](guide.md) | 安装部署、配置、启停、备份恢复、排障 |
 | 能力 | [capabilities.md](capabilities.md) | 双图记忆、四角色协作、工具与技能、知识库、代码审计、报告 |
 | 参考 | [reference.md](reference.md) | 包地图、入口链路、API 索引、环境变量、核对命令 |
-| 版本记录 | [version-history.md](version-history.md) | V1.0.1 与升版本同步清单 |
+| 版本记录 | [version-history.md](version-history.md) | V1.0.1 版本内容与升版本同步清单 |
+| 版本号管理 | [versioning.md](versioning.md) | SemVer 规则、发布前同步清单、tag 与验证流程 |
 | 任务流程图 | [task-flow-diagram.md](task-flow-diagram.md) | 任务全生命周期流程图 |
 
 ## 文档约定
