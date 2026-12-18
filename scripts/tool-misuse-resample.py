@@ -47,7 +47,7 @@ except ImportError:
 
 DEFAULT_DSN = os.environ.get(
     "RAPIER_PG_DSN",
-    "postgres://rapier:REDACTED_DB_PASSWORD@127.0.0.1:5432/rapier?sslmode=disable",
+    "postgres://rapier:change-me@127.0.0.1:5432/rapier?sslmode=disable",
 )
 
 # 平台正确行为标记（非误调用）
